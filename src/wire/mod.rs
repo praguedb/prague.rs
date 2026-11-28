@@ -119,6 +119,51 @@ impl Decode for i32 {
     }
 }
 
+// The rest of the integer ladder, #32's widening. Same discipline as the
+// widths above: nil is the default, and a value the member's width cannot
+// hold is an error, not a truncation.
+impl Decode for i8 {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
+        nil_default!(r);
+        r.read_i8()
+    }
+}
+
+impl Decode for i16 {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
+        nil_default!(r);
+        r.read_i16()
+    }
+}
+
+impl Decode for u8 {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
+        nil_default!(r);
+        r.read_u8()
+    }
+}
+
+impl Decode for u16 {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
+        nil_default!(r);
+        r.read_u16()
+    }
+}
+
+impl Decode for u32 {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
+        nil_default!(r);
+        r.read_u32()
+    }
+}
+
+impl Decode for u64 {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
+        nil_default!(r);
+        r.read_u64()
+    }
+}
+
 impl Decode for i64 {
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         nil_default!(r);
@@ -212,6 +257,38 @@ impl HeaderValue for i64 {
         if let Ok(le) = <[u8; 8]>::try_from(b) {
             return Ok(i64::from_le_bytes(le));
         }
+        exact(b)
+    }
+}
+
+/// A uint32 header follows int32's rule: 4 raw little-endian bytes (which no
+/// MessagePack integer is) or exactly one MessagePack integer.
+impl HeaderValue for u32 {
+    fn from_header(b: &[u8]) -> Result<Self, Error> {
+        if let Ok(le) = <[u8; 4]>::try_from(b) {
+            return Ok(u32::from_le_bytes(le));
+        }
+        exact(b)
+    }
+}
+
+/// A uint64 header follows int64's rule: 8 raw little-endian bytes or exactly
+/// one MessagePack integer.
+impl HeaderValue for u64 {
+    fn from_header(b: &[u8]) -> Result<Self, Error> {
+        if let Ok(le) = <[u8; 8]>::try_from(b) {
+            return Ok(u64::from_le_bytes(le));
+        }
+        exact(b)
+    }
+}
+
+/// A uint16 header is exactly one MessagePack integer, with no raw form: the
+/// 4-byte and 8-byte rules rest on no MessagePack integer being 4 or 8 bytes
+/// long, and the uint8 form is exactly 2, so a 2-byte header is ambiguous.
+/// MessagePack only, then.
+impl HeaderValue for u16 {
+    fn from_header(b: &[u8]) -> Result<Self, Error> {
         exact(b)
     }
 }

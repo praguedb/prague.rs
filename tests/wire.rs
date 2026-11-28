@@ -206,3 +206,52 @@ fn header_values() {
     assert_eq!(Uuid::from_header(&u.to_dotnet()).unwrap(), u);
     assert!(wire::is_nil(&[0xc0]));
 }
+
+#[test]
+fn the_integer_ladder() {
+    // Magnitude, not width: every encoding of 300 reads as 300 at every
+    // width that holds it, and a width that does not hold it errors rather
+    // than truncates.
+    let b = [0xcd, 0x01, 0x2c]; // uint16 form of 300
+    assert_eq!(wire::decode::<u32>(&b).unwrap(), 300);
+    assert_eq!(wire::decode::<i64>(&b).unwrap(), 300);
+    assert_eq!(wire::decode::<u16>(&b).unwrap(), 300);
+    assert_eq!(wire::decode::<i16>(&b).unwrap(), 300);
+
+    // 100_000 fits a u32 and nothing narrower.
+    let b = [0xce, 0x00, 0x01, 0x86, 0xa0];
+    assert_eq!(wire::decode::<u32>(&b).unwrap(), 100_000);
+    assert!(wire::decode::<u16>(&b).is_err());
+    assert!(wire::decode::<i16>(&b).is_err());
+
+    // Past i64::MAX: the uint64 forms are why read_u64 exists.
+    let big: u64 = (1u64 << 63) + 1;
+    let mut b = vec![0xcf];
+    b.extend(big.to_be_bytes());
+    assert_eq!(wire::decode::<u64>(&b).unwrap(), big);
+    assert!(wire::decode::<i64>(&b).is_err());
+
+    // A negative form under an unsigned member is refused, not wrapped.
+    assert!(wire::decode::<u8>(&[0xe3]).is_err());
+    assert!(wire::decode::<u16>(&[0xd1, 0xff, 0xff]).is_err());
+
+    // Nil is the default, same as every scalar.
+    assert_eq!(wire::decode::<u16>(&[0xc0]).unwrap(), 0);
+    assert_eq!(wire::decode::<i8>(&[0x7f]).unwrap(), 127);
+}
+
+#[test]
+fn uint_header_values() {
+    use wire::HeaderValue;
+    // u32 and u64 keep int32's and int64's rule: raw little-endian of exactly
+    // 4 or 8 bytes, or exactly one MessagePack integer, which cannot be 4 or
+    // 8 bytes long.
+    assert_eq!(u32::from_header(&7u32.to_le_bytes()).unwrap(), 7);
+    assert_eq!(u32::from_header(&[0x07]).unwrap(), 7);
+    assert_eq!(u64::from_header(&9u64.to_le_bytes()).unwrap(), 9);
+    // u16 is MessagePack only: the uint8 form is exactly 2 bytes, so the
+    // raw-LE rule would be ambiguous at this width.
+    assert_eq!(u16::from_header(&[0xcd, 0x01, 0x2c]).unwrap(), 300);
+    assert_eq!(u16::from_header(&[0x2c]).unwrap(), 44);
+    assert!(u16::from_header(&[0x2c, 0x01]).is_err(), "raw LE is not a u16 header");
+}

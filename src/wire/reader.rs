@@ -138,6 +138,59 @@ impl<'a> Reader<'a> {
         i32::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows i32")))
     }
 
+    /// Any MessagePack integer that fits an i16 or an i8.
+    pub fn read_i16(&mut self) -> Result<i16, Error> {
+        let v = self.read_i64()?;
+        i16::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows i16")))
+    }
+
+    pub fn read_i8(&mut self) -> Result<i8, Error> {
+        let v = self.read_i64()?;
+        i8::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows i8")))
+    }
+
+    /// Any MessagePack integer, however wide: the one reader a `uint64`
+    /// member has, since a value past `i64::MAX` is a legal wire value. A
+    /// negative form is refused, not truncated.
+    pub fn read_u64(&mut self) -> Result<u64, Error> {
+        let c = self.byte()?;
+        Ok(match c {
+            0x00..=0x7f => c as u64,
+            0xcc => self.byte()? as u64,
+            0xcd => u16::from_be_bytes(self.be()?) as u64,
+            0xce => u32::from_be_bytes(self.be()?) as u64,
+            0xcf => u64::from_be_bytes(self.be()?),
+            0xd0..=0xd3 | 0xe0..=0xff => {
+                let v = match c {
+                    0xe0..=0xff => c as i8 as i64,
+                    0xd0 => self.byte()? as i8 as i64,
+                    0xd1 => i16::from_be_bytes(self.be()?) as i64,
+                    0xd2 => i32::from_be_bytes(self.be()?) as i64,
+                    _ => i64::from_be_bytes(self.be()?),
+                };
+                u64::try_from(v)
+                    .map_err(|_| Error::new(format!("integer {v} is negative, and u64 holds none")))?
+            }
+            c => return Err(Error::unexpected("an integer", c)),
+        })
+    }
+
+    /// Any MessagePack integer that fits a u32, a u16 or a u8.
+    pub fn read_u32(&mut self) -> Result<u32, Error> {
+        let v = self.read_u64()?;
+        u32::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows u32")))
+    }
+
+    pub fn read_u16(&mut self) -> Result<u16, Error> {
+        let v = self.read_u64()?;
+        u16::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows u16")))
+    }
+
+    pub fn read_u8(&mut self) -> Result<u8, Error> {
+        let v = self.read_u64()?;
+        u8::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows u8")))
+    }
+
     /// A float32, a float64, or an integer.
     pub fn read_f64(&mut self) -> Result<f64, Error> {
         match self.peek()? {
