@@ -85,10 +85,16 @@ impl fmt::Debug for Uuid {
     }
 }
 
+/// MessagePack-CSharp writes a Guid as its 36-character string, and a protop
+/// `uuid [bin]` member as bin 16 in Guid.ToByteArray order; the two markers
+/// differ, so either is read.
 impl Decode for Uuid {
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         if r.try_nil()? {
             return Ok(Uuid::NIL);
+        }
+        if r.peek_kind()? == Kind::Bin {
+            return Uuid::from_dotnet(r.read_bin()?);
         }
         Uuid::parse(r.read_str()?)
     }

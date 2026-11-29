@@ -182,6 +182,13 @@ fn uuid_decimal_raw() {
     assert_eq!(u.to_dotnet()[..4], [0x1e, 0x2a, 0x6f, 0x0b]);
     assert!(Uuid::parse("0b6f2a1e5c3d4e7f8a9b0c1d2e3f4a5b").is_err());
     assert_eq!(s.to_uppercase().parse::<Uuid>().unwrap(), u);
+    // A `uuid [bin]` member: bin 16 in .NET's order.
+    let mut bin = vec![0xc4, 16];
+    bin.extend_from_slice(&u.to_dotnet());
+    assert_eq!(wire::decode::<Uuid>(&bin).unwrap(), u);
+    let mut short = vec![0xc4, 15];
+    short.extend_from_slice(&u.to_dotnet()[..15]);
+    assert!(wire::decode::<Uuid>(&short).is_err());
 
     let mut d = vec![0xa7];
     d.extend_from_slice(b"12.3400");
