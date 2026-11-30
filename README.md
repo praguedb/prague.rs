@@ -126,9 +126,13 @@ empty, the query returns before fetching anything. A lane from another cache's i
   (any of several values), `not_equals`, `exists` and `predicate` (with `pass_on_null` for a
   MessagePack nil). A filter checks every occurrence of its header and passes when the header is
   absent, except `exists`. A tombstone missing a required header still applies, so a delete cannot
-  pin a key.
+  pin a key. A filter built with `.delete_on_reject()` also removes the key when it rejects a
+  record, for example one stamped with a schema version this consumer does not read. A tombstone
+  it rejects deletes too.
 - Key filters, then value filters, run next. A value filter can delete the key on rejection. A
   filter that panics rejects; the consumer keeps going.
+- A value that does not decode is reported through `on_error` and skipped, and the cache keeps the
+  last value that did decode. `Options::delete_on_decode_error()` removes the key instead.
 - Members annotated `[header]`, `[header("name")]` or `[from_timestamp]` in the schema are written
   from the message after value filters run, the way Prague's `HeadersSerDe` writes them: raw
   little-endian or MessagePack integers, UTF-8 strings, the `Guid.ToByteArray` layout, MessagePack
