@@ -350,6 +350,26 @@ async fn rejections_can_evict() {
 }
 
 #[tokio::test]
+async fn a_batch_compares_against_its_own_earlier_records() {
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let cache: Arc<Cache<i64, Item>> = Cache::new("items");
+    let mut c = consumer(&errors);
+    c.register(TOPIC, cache.clone(), Options::new()).unwrap();
+    // The first poll stores 1 = a and 2 = x. In the second, 1 changes and
+    // changes back, and 2 is deleted and comes back: each last record matches
+    // what the cache held before the poll, but not what the poll staged.
+    let first = vec![put(1, "a"), put(2, "x")];
+    let second = vec![put(1, "b"), put(1, "a"), tombstone(2), put(2, "x")];
+    let n = (first.len() + second.len()) as i64;
+    let loaded = c.loaded();
+    let probe = loaded.clone();
+    run_until(c, mock(n, vec![first, second]), move || probe.is_loaded()).await;
+    assert_eq!(cache.get(&1).unwrap().name, "a");
+    assert_eq!(cache.get(&2).unwrap().name, "x");
+    assert!(errors.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_panicking_handler_is_reported_and_the_rest_still_run() {
     let errors = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::new(Mutex::new(0));

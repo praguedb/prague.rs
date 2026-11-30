@@ -11,10 +11,10 @@
 //! reached the end offset observed at startup. After-handlers fire only once a
 //! topic is loaded, so they see live changes and not the replay.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
-use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -71,7 +71,11 @@ pub struct Config {
 
 /// What a binding does with one record.
 trait Binding: Send {
-    fn apply(&mut self, r: &Record, live: bool);
+    /// Filters and decodes `r` into a pending write, outside the cache's lock.
+    fn stage(&mut self, r: &Record, live: bool);
+    /// Applies the pending writes under one write lock, then runs the after
+    /// handlers on what changed.
+    fn flush(&mut self, live: bool);
 }
 
 /// Resolves when every registered topic is loaded. Clone it freely.
@@ -115,7 +119,8 @@ impl Loaded {
 pub struct Consumer {
     cfg: Config,
     on_error: Arc<dyn Fn(String) + Send + Sync>,
-    bindings: HashMap<String, Box<dyn Binding>>,
+    /// Looked up per record: foldhash, not SipHash.
+    bindings: crate::cache::Map<String, Box<dyn Binding>>,
     /// The topics not yet loaded.
     loaded: watch::Sender<Vec<String>>,
 }
@@ -129,7 +134,7 @@ impl Consumer {
         Self {
             cfg,
             on_error,
-            bindings: HashMap::new(),
+            bindings: Default::default(),
             loaded: watch::Sender::new(Vec::new()),
         }
     }
@@ -152,7 +157,9 @@ impl Consumer {
         let b = CacheBinding {
             cache,
             opts,
-            seed: RandomState::new(),
+            pending: Vec::new(),
+            staged: Default::default(),
+            seed: foldhash::quality::RandomState::default(),
             on_error: self.on_error.clone(),
         };
         self.loaded.send_modify(|p| p.push(topic.clone()));
@@ -240,7 +247,7 @@ impl Consumer {
                 parts.insert(tp.clone(), end);
             }
         }
-        let mut live: HashSet<String> = HashSet::new();
+        let mut live: crate::cache::Set<String> = Default::default();
         Self::settle(&self.loaded, client, &mut pending, &mut live).await?;
 
         let mut shutdown = std::pin::pin!(shutdown);
@@ -267,8 +274,11 @@ impl Consumer {
             }
             for r in &records {
                 if let Some(b) = self.bindings.get_mut(r.topic()) {
-                    b.apply(r, live.contains(r.topic()));
+                    b.stage(r, live.contains(r.topic()));
                 }
+            }
+            for (topic, b) in &mut self.bindings {
+                b.flush(live.contains(topic));
             }
             if live.len() < self.bindings.len() {
                 Self::settle(&self.loaded, client, &mut pending, &mut live).await?;
@@ -287,7 +297,7 @@ impl Consumer {
         loaded: &watch::Sender<Vec<String>>,
         client: &mut C,
         pending: &mut HashMap<String, HashMap<TopicPartition, i64>>,
-        live: &mut HashSet<String>,
+        live: &mut crate::cache::Set<String>,
     ) -> Result<(), Error> {
         for (topic, parts) in pending.iter_mut() {
             if live.contains(topic) {
@@ -383,7 +393,8 @@ impl<K, V> Options<K, V> {
     }
 
     /// Registers `h` for changes once the topic is loaded. Same and Filtered
-    /// are not reported.
+    /// are not reported. Changes are written a poll batch at a time, and `h`
+    /// runs once its batch is in the cache, in record order, outside the lock.
     pub fn after(
         mut self,
         h: impl FnMut(UpdateType, &K, &Arc<V>, Option<&Arc<V>>) + Send + 'static,
@@ -547,10 +558,27 @@ impl Meta for RecordMeta<'_> {
     }
 }
 
+/// A write staged by [`Binding::stage`].
+enum Op<K, V> {
+    Put(K, Arc<V>, u64, i64),
+    Remove(K),
+}
+
+/// Writes staged per flush, at most: the write lock is held for one flush, so
+/// this bounds how long a reader can wait behind it.
+const FLUSH_EVERY: usize = 128;
+
 struct CacheBinding<K, V> {
     cache: Arc<Cache<K, V>>,
     opts: Options<K, V>,
-    seed: RandomState,
+    pending: Vec<Op<K, V>>,
+    /// The fingerprint each staged key will hold once flushed (None: removed),
+    /// so a later record in the same batch compares against it, not against
+    /// what the cache holds now.
+    staged: crate::cache::Map<K, Option<u64>>,
+    /// Seeds the change fingerprint. foldhash's quality variant: 64 bits whose
+    /// collisions are as rare as SipHash's on producer data, several times faster.
+    seed: foldhash::quality::RandomState,
     on_error: Arc<dyn Fn(String) + Send + Sync>,
 }
 
@@ -584,10 +612,7 @@ where
         h.finish() | 1
     }
 
-    fn notify(&mut self, live: bool, u: UpdateType, k: &K, cur: &Arc<V>, old: Option<&Arc<V>>) {
-        if !live || u == UpdateType::Same {
-            return;
-        }
+    fn notify(&mut self, u: UpdateType, k: &K, cur: &Arc<V>, old: Option<&Arc<V>>) {
         // One handler's panic is reported and does not stop the others, nor
         // the consumer: the cache already holds the change.
         for h in &mut self.opts.after {
@@ -600,9 +625,15 @@ where
         }
     }
 
-    fn remove(&mut self, live: bool, k: &K) {
-        if let Some(old) = self.cache.remove(k) {
-            self.notify(live, UpdateType::Delete, k, &old, Some(&old));
+    fn remove(&mut self, live: bool, k: K) {
+        self.staged.insert(k.clone(), None);
+        self.push(live, Op::Remove(k));
+    }
+
+    fn push(&mut self, live: bool, op: Op<K, V>) {
+        self.pending.push(op);
+        if self.pending.len() >= FLUSH_EVERY {
+            self.flush(live);
         }
     }
 }
@@ -612,7 +643,7 @@ where
     K: Decode + Eq + Hash + Clone + Send + Sync + 'static,
     V: Decode + Send + Sync + 'static,
 {
-    fn apply(&mut self, r: &Record, live: bool) {
+    fn stage(&mut self, r: &Record, live: bool) {
         let at = || format!("{}[{}]@{}", r.topic(), r.partition(), r.offset());
         let verdict = header_verdict(&self.opts.header_filters, r);
         if verdict == Verdict::Drop {
@@ -624,7 +655,7 @@ where
         };
         let value = match r.value() {
             Some(v) if !v.is_empty() => v.as_slice(),
-            _ => return self.remove(live, &k),
+            _ => return self.remove(live, k),
         };
         // A filter that panics rejects, as one that returns false does.
         if !self
@@ -636,11 +667,15 @@ where
             return;
         }
         if verdict == Verdict::Delete {
-            return self.remove(live, &k);
+            return self.remove(live, k);
         }
         // Prague producers re-publish unchanged state; skip the decode outright.
         let fp = self.fingerprint(r, value);
-        if self.cache.fingerprint(&k) == Some(fp) {
+        let held = match self.staged.get(&k) {
+            Some(staged) => *staged,
+            None => self.cache.fingerprint(&k),
+        };
+        if held == Some(fp) {
             return;
         }
         let mut v = match wire::decode::<V>(value) {
@@ -648,26 +683,59 @@ where
             Err(e) => {
                 (self.on_error)(format!("{}: value: {e}", at()));
                 if self.opts.delete_on_decode_error {
-                    self.remove(live, &k);
+                    self.remove(live, k);
                 }
                 return;
             }
         };
-        for (keep, delete_on_reject) in &self.opts.value_filters {
-            if !catch_unwind(AssertUnwindSafe(|| keep(&v))).unwrap_or(false) {
-                if *delete_on_reject {
-                    self.remove(live, &k);
-                }
-                return;
+        let rejected = self
+            .opts
+            .value_filters
+            .iter()
+            .find(|(keep, _)| !catch_unwind(AssertUnwindSafe(|| keep(&v))).unwrap_or(false));
+        if let Some((_, delete_on_reject)) = rejected {
+            if *delete_on_reject {
+                self.remove(live, k);
             }
+            return;
         }
         // After the value filters, which is Prague's order: a value filter sees
         // what the value carried, never what the message stamped over it.
         v.enrich(&RecordMeta(r));
-        let (u, old) = self.cache.apply(k.clone(), v, fp, r.timestamp());
-        if live && u != UpdateType::Same && !self.opts.after.is_empty() {
-            let cur = self.cache.get(&k).expect("a value just applied is stored");
-            self.notify(live, u, &k, &cur, old.as_ref());
+        self.staged.insert(k.clone(), Some(fp));
+        self.push(live, Op::Put(k, Arc::new(v), fp, r.timestamp()));
+    }
+
+    fn flush(&mut self, live: bool) {
+        if self.pending.is_empty() {
+            return;
+        }
+        self.staged.clear();
+        let notify = live && !self.opts.after.is_empty();
+        let mut changes = Vec::new();
+        {
+            let mut inner = self.cache.write();
+            for op in self.pending.drain(..) {
+                match op {
+                    Op::Put(k, v, fp, ts) => {
+                        let (u, old) = inner.apply(k.clone(), v.clone(), fp, ts);
+                        if notify && u != UpdateType::Same {
+                            changes.push((u, k, v, old));
+                        }
+                    }
+                    Op::Remove(k) => {
+                        if let Some(old) = inner.remove(&k)
+                            && notify
+                        {
+                            changes.push((UpdateType::Delete, k, old.clone(), Some(old)));
+                        }
+                    }
+                }
+            }
+        }
+        // Outside the lock: a handler may read the cache.
+        for (u, k, cur, old) in changes {
+            self.notify(u, &k, &cur, old.as_ref());
         }
     }
 }

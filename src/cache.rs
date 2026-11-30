@@ -1,8 +1,9 @@
 use std::any::Any;
-use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::Arc;
+
+use crossbeam_utils::sync::{ShardedLock, ShardedLockReadGuard, ShardedLockWriteGuard};
 
 /// What a write did. The numbering matches Prague (.NET).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -30,6 +31,12 @@ pub trait Keyed {
     fn cache_key(&self) -> Self::Key;
 }
 
+/// The maps behind a cache and its indexes. foldhash is several times faster
+/// than SipHash on the short keys caches use; it is seeded per process, and its
+/// input is data a producer wrote, not a request a client controls.
+pub(crate) type Map<K, V> = std::collections::HashMap<K, V, foldhash::fast::RandomState>;
+pub(crate) type Set<K> = std::collections::HashSet<K, foldhash::fast::RandomState>;
+
 pub(crate) struct Entry<V> {
     pub(crate) v: Arc<V>,
     /// Fingerprint of the encoded value; 0 = unknown.
@@ -41,14 +48,59 @@ pub(crate) struct Entry<V> {
 /// An index's state, kept inside the cache's lock so a write updates the
 /// value and every index at once, and a read sees them agree.
 pub(crate) trait IndexData<K, V>: Send + Sync {
-    fn add(&mut self, k: &K, v: &V);
+    fn add(&mut self, k: &K, v: &Arc<V>);
     fn remove(&mut self, k: &K, v: &V);
+    /// `k` changes from `old` to `new`. An index overrides it to update in
+    /// place when its key is the same for both.
+    fn update(&mut self, k: &K, old: &V, new: &Arc<V>) {
+        self.remove(k, old);
+        self.add(k, new);
+    }
     fn as_any(&self) -> &dyn Any;
 }
 
 pub(crate) struct Inner<K, V> {
-    pub(crate) items: HashMap<K, Entry<V>>,
+    pub(crate) items: Map<K, Entry<V>>,
     pub(crate) indexes: Vec<Box<dyn IndexData<K, V>>>,
+}
+
+impl<K: Eq + Hash, V> Inner<K, V> {
+    /// [`Cache::apply`] under a write lock the caller holds.
+    pub(crate) fn apply(
+        &mut self,
+        k: K,
+        v: Arc<V>,
+        fp: u64,
+        ts: i64,
+    ) -> (UpdateType, Option<Arc<V>>) {
+        let Inner { items, indexes } = self;
+        if let Some(e) = items.get_mut(&k) {
+            if fp != 0 && e.fp == fp {
+                return (UpdateType::Same, Some(e.v.clone()));
+            }
+            for ix in indexes.iter_mut() {
+                ix.update(&k, &e.v, &v);
+            }
+            let old = std::mem::replace(&mut e.v, v);
+            e.fp = fp;
+            e.ts = ts;
+            return (UpdateType::Update, Some(old));
+        }
+        for ix in indexes.iter_mut() {
+            ix.add(&k, &v);
+        }
+        items.insert(k, Entry { v, fp, ts });
+        (UpdateType::Add, None)
+    }
+
+    /// [`Cache::remove`] under a write lock the caller holds.
+    pub(crate) fn remove(&mut self, k: &K) -> Option<Arc<V>> {
+        let e = self.items.remove(k)?;
+        for ix in self.indexes.iter_mut() {
+            ix.remove(k, &e.v);
+        }
+        Some(e.v)
+    }
 }
 
 impl<K, V> Inner<K, V> {
@@ -66,7 +118,9 @@ impl<K, V> Inner<K, V> {
 pub struct Cache<K, V> {
     name: String,
     key_of: Box<dyn Fn(&V) -> K + Send + Sync>,
-    pub(crate) inner: RwLock<Inner<K, V>>,
+    /// Sharded: a reader takes one shard's lock, picked by its thread, so readers
+    /// on different cores do not contend on one cache line; a writer takes all.
+    pub(crate) inner: ShardedLock<Inner<K, V>>,
 }
 
 impl<K, V> Cache<K, V>
@@ -90,8 +144,8 @@ where
         Arc::new(Self {
             name: name.into(),
             key_of: Box::new(key_of),
-            inner: RwLock::new(Inner {
-                items: HashMap::new(),
+            inner: ShardedLock::new(Inner {
+                items: Map::default(),
                 indexes: Vec::new(),
             }),
         })
@@ -101,13 +155,13 @@ where
         &self.name
     }
 
-    pub(crate) fn read(&self) -> RwLockReadGuard<'_, Inner<K, V>> {
+    pub(crate) fn read(&self) -> ShardedLockReadGuard<'_, Inner<K, V>> {
         // A panic in a reader's closure poisons nothing that matters: the data
         // is only ever changed whole, under the write lock.
         self.inner.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn write(&self) -> RwLockWriteGuard<'_, Inner<K, V>> {
+    pub(crate) fn write(&self) -> ShardedLockWriteGuard<'_, Inner<K, V>> {
         self.inner.write().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -127,9 +181,11 @@ where
     /// The values found for `keys`, in key order, skipping misses.
     pub fn get_many<'a>(&self, keys: impl IntoIterator<Item = &'a K>) -> Vec<Arc<V>> {
         let inner = self.read();
-        keys.into_iter()
-            .filter_map(|k| inner.items.get(k).map(|e| e.v.clone()))
-            .collect()
+        let keys = keys.into_iter();
+        // Sized for every key hitting: one allocation instead of a doubling run.
+        let mut out = Vec::with_capacity(keys.size_hint().0);
+        out.extend(keys.filter_map(|k| inner.items.get(k).map(|e| e.v.clone())));
+        out
     }
 
     /// The Unix-ms timestamp of `k`'s last write.
@@ -160,26 +216,7 @@ where
     /// Returns what the write did and the value it replaced.
     pub fn apply(&self, k: K, v: V, fp: u64, ts: i64) -> (UpdateType, Option<Arc<V>>) {
         let v = Arc::new(v);
-        let mut inner = self.write();
-        let Inner { items, indexes } = &mut *inner;
-        if let Some(e) = items.get_mut(&k) {
-            if fp != 0 && e.fp == fp {
-                return (UpdateType::Same, Some(e.v.clone()));
-            }
-            for ix in indexes.iter_mut() {
-                ix.remove(&k, &e.v);
-                ix.add(&k, &v);
-            }
-            let old = std::mem::replace(&mut e.v, v);
-            e.fp = fp;
-            e.ts = ts;
-            return (UpdateType::Update, Some(old));
-        }
-        for ix in indexes.iter_mut() {
-            ix.add(&k, &v);
-        }
-        items.insert(k, Entry { v, fp, ts });
-        (UpdateType::Add, None)
+        self.write().apply(k, v, fp, ts)
     }
 
     /// The fingerprint stored for `k`, so a feeder can skip decoding a value it
@@ -194,12 +231,7 @@ where
         if !self.read().items.contains_key(k) {
             return None;
         }
-        let mut inner = self.write();
-        let e = inner.items.remove(k)?;
-        for ix in inner.indexes.iter_mut() {
-            ix.remove(k, &e.v);
-        }
-        Some(e.v)
+        self.write().remove(k)
     }
 
     /// Adds an index, backfilled from what is already stored, and returns its slot.

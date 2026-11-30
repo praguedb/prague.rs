@@ -185,6 +185,143 @@ fn sort_page_count() {
     assert_eq!((past.items.len(), past.total_count), (0, 5));
 }
 
+/// Pages, totals and counts agree with a brute-force answer for every lane
+/// kind, sorted or not, including pages that cut through runs of equal scores.
+#[test]
+fn pages_and_counts_match_brute_force() {
+    type Row = (i32, i32, i32); // id, group, score
+    let c = Cache::with_key("rows", |r: &Row| r.0);
+    for id in 0..500 {
+        c.upsert((id, id % 7, (id * 37) % 50), 0);
+    }
+    let group = c.add_many(|r: &Row| r.1);
+    let score = c.add_range(|r: &Row| r.2);
+    let id = c.add_unique(|r: &Row| r.0);
+    let all: Vec<Row> = (0..500).map(|id| (id, id % 7, (id * 37) % 50)).collect();
+    // Total, as sort() asks of a paged query: scores tie often, ids break it.
+    let by = |a: &Row, b: &Row| b.2.cmp(&a.2).then(a.0.cmp(&b.0));
+
+    type Many = prague::ManyIndex<i32, Row, i32>;
+    type Range = RangeIndex<i32, Row, i32>;
+    type Unique = UniqueIndex<i32, Row, i32>;
+    type Lane = fn(&Many, &Range, &Unique) -> prague::Lane<i32, Row>;
+    type Case = (&'static str, Lane, fn(&Row) -> bool);
+    let lanes: [Case; 4] = [
+        ("many", |g, _, _| g.any_of([1, 3]), |r| r.1 == 1 || r.1 == 3),
+        (
+            "range",
+            |_, s, _| s.gte(10).lt(30).into(),
+            |r| (10..30).contains(&r.2),
+        ),
+        (
+            "unique",
+            |_, _, u| u.any_of([4, 40, 400, 4000]),
+            |r| [4, 40, 400].contains(&r.0),
+        ),
+        (
+            "or",
+            |g, s, _| prague::or([g.eq(2), s.lt(5).into()]),
+            |r| r.1 == 2 || r.2 < 5,
+        ),
+    ];
+    for (name, lane, want) in lanes {
+        let mut hits: Vec<Row> = all.iter().copied().filter(want).collect();
+        assert_eq!(
+            c.query().with(lane(&group, &score, &id)).count(),
+            hits.len(),
+            "{name} count"
+        );
+        for (skip, take) in [(0, 0), (0, 1), (0, 10), (7, 13), (50, 1000), (5000, 3)] {
+            let r = c
+                .query()
+                .with(lane(&group, &score, &id))
+                .page(skip, take)
+                .execute();
+            assert_eq!(r.total_count, hits.len(), "{name} unsorted total");
+            assert_eq!(
+                r.items.len(),
+                hits.len().saturating_sub(skip).min(take),
+                "{name} unsorted len"
+            );
+        }
+        let full: Vec<Row> = c
+            .query()
+            .with(lane(&group, &score, &id))
+            .sort(by)
+            .execute()
+            .items
+            .iter()
+            .map(|r| **r)
+            .collect();
+        hits.sort_by(by);
+        assert_eq!(
+            full.iter().map(|r| r.2).collect::<Vec<_>>(),
+            hits.iter().map(|r| r.2).collect::<Vec<_>>(),
+            "{name} sorted"
+        );
+        for (skip, take) in [(0, 1), (0, 10), (7, 13), (50, 1000), (5000, 3)] {
+            let r = c
+                .query()
+                .with(lane(&group, &score, &id))
+                .sort(by)
+                .page(skip, take)
+                .execute();
+            let lo = skip.min(full.len());
+            let hi = (skip + take).min(full.len());
+            assert_eq!(r.total_count, full.len(), "{name} sorted total");
+            assert_eq!(
+                r.items.iter().map(|r| **r).collect::<Vec<_>>(),
+                full[lo..hi],
+                "{name} page {skip},{take}"
+            );
+        }
+    }
+}
+
+/// Buckets grow past their inline size and shrink again; an update that keeps
+/// an index key in place still serves the new value through every index.
+#[test]
+fn buckets_grow_shrink_and_update_in_place() {
+    type Row = (i32, i32, &'static str); // id, group, label
+    let c = Cache::with_key("rows", |r: &Row| r.0);
+    let group = c.add_many(|r: &Row| r.1);
+    let range = c.add_range(|r: &Row| r.1);
+    let id = c.add_unique(|r: &Row| r.0);
+    for i in 0..40 {
+        c.upsert((i, i % 2, "v1"), 0); // two buckets of 20, past the inline size
+    }
+    assert_eq!(group.count(&0), 20);
+    assert_eq!(c.query().with(range.lte(0)).count(), 20);
+    // Same keys, same group: an in-place update in each index.
+    for i in 0..40 {
+        c.upsert((i, i % 2, "v2"), 0);
+    }
+    assert!(group.lookup(&1).iter().all(|r| r.2 == "v2"));
+    assert!(
+        c.query()
+            .with(range.gte(0))
+            .execute()
+            .items
+            .iter()
+            .all(|r| r.2 == "v2")
+    );
+    assert_eq!(id.get(&7).unwrap().2, "v2");
+    assert_eq!(group.count(&1), 20);
+    // Move most of group 0 away, then delete what is left of it.
+    for i in (0..40).step_by(2).skip(3) {
+        c.upsert((i, 5, "moved"), 0);
+    }
+    assert_eq!(group.count(&0), 3);
+    assert_eq!(group.count(&5), 17);
+    assert_eq!(c.query().with(range.gt(1)).count(), 17);
+    for i in [0, 2, 4] {
+        c.remove(&i);
+    }
+    assert_eq!(group.count(&0), 0);
+    assert!(range.min() == Some(1));
+    assert_eq!(c.query().with(group.any_of([0, 1, 5])).count(), 37);
+}
+
 #[test]
 fn updates_move_index_entries() {
     let Fixture {
