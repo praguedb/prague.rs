@@ -286,6 +286,50 @@ async fn filters_and_bad_messages() {
 }
 
 #[tokio::test]
+async fn rejections_can_evict() {
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let cache: Arc<Cache<i64, Item>> = Cache::new("items");
+    let mut c = consumer(&errors);
+    c.register(
+        TOPIC,
+        cache.clone(),
+        Options::new()
+            .header_filter(HeaderFilter::equals("schema-version", [1i32]).delete_on_reject())
+            .delete_on_decode_error(),
+    )
+    .unwrap();
+
+    let v = |version: &'static [u8], m: Msg| Msg {
+        headers: vec![("x-region", b"eu"), ("schema-version", version)],
+        ..m
+    };
+    let batch = vec![
+        v(b"\x01", put(1, "a")),
+        v(b"\x01", put(2, "b")),
+        v(b"\x01", put(3, "c")),
+        put(4, "no version"),       // an absent header passes
+        v(b"\x02", put(1, "a v2")), // rejected: evicts 1
+        v(b"\x02", tombstone(2)),   // a rejected tombstone is still dropped
+        Msg {
+            value: Some(vec![0xc1]),
+            ..v(b"\x01", put(3, "x"))
+        }, // undecodable: reported and evicts 3
+        v(b"\x02", put(9, "never")), // rejected, nothing to evict
+    ];
+    let n = batch.len() as i64;
+    let loaded = c.loaded();
+    let probe = loaded.clone();
+    run_until(c, mock(n, vec![batch]), move || probe.is_loaded()).await;
+
+    let mut keys: Vec<i64> = cache.query().execute().items.iter().map(|i| i.id).collect();
+    keys.sort();
+    assert_eq!(keys, vec![2, 4]);
+    let errors = errors.lock().unwrap();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("@6: value"), "{errors:?}");
+}
+
+#[tokio::test]
 async fn a_panicking_handler_is_reported_and_the_rest_still_run() {
     let errors = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::new(Mutex::new(0));

@@ -328,6 +328,7 @@ pub struct Options<K, V> {
     /// Each with whether a rejection deletes the key.
     value_filters: Vec<(Predicate<V>, bool)>,
     header_filters: Vec<HeaderFilter>,
+    delete_on_decode_error: bool,
     after: Vec<AfterHandler<K, V>>,
 }
 
@@ -337,6 +338,7 @@ impl<K, V> Default for Options<K, V> {
             key_filters: Vec::new(),
             value_filters: Vec::new(),
             header_filters: Vec::new(),
+            delete_on_decode_error: false,
             after: Vec::new(),
         }
     }
@@ -372,6 +374,14 @@ impl<K, V> Options<K, V> {
         self
     }
 
+    /// A value that does not decode also removes what the cache holds under
+    /// its key, instead of leaving the last value that did. The error is still
+    /// reported.
+    pub fn delete_on_decode_error(mut self) -> Self {
+        self.delete_on_decode_error = true;
+        self
+    }
+
     /// Registers `h` for changes once the topic is loaded. Same and Filtered
     /// are not reported.
     pub fn after(
@@ -395,6 +405,7 @@ impl<K, V> Options<K, V> {
 pub struct HeaderFilter {
     key: String,
     required: bool,
+    delete_on_reject: bool,
     pass: Predicate<[u8]>,
 }
 
@@ -409,6 +420,7 @@ impl HeaderFilter {
         Self {
             key: key.into(),
             required: false,
+            delete_on_reject: false,
             pass: Box::new(move |b| T::from_header(b).is_ok_and(|v| values.contains(&v))),
         }
     }
@@ -422,6 +434,7 @@ impl HeaderFilter {
         Self {
             key: key.into(),
             required: false,
+            delete_on_reject: false,
             pass: Box::new(move |b| !T::from_header(b).is_ok_and(|v| values.contains(&v))),
         }
     }
@@ -431,6 +444,7 @@ impl HeaderFilter {
         Self {
             key: key.into(),
             required: true,
+            delete_on_reject: false,
             pass: Box::new(|_| true),
         }
     }
@@ -446,6 +460,7 @@ impl HeaderFilter {
         Self {
             key: key.into(),
             required: false,
+            delete_on_reject: false,
             pass: Box::new(move |b| {
                 if wire::is_nil(b) {
                     return pass_on_null;
@@ -457,27 +472,56 @@ impl HeaderFilter {
             }),
         }
     }
+
+    /// A record this filter rejects also removes what the cache holds under
+    /// its key, so a key whose record stops matching, such as one now
+    /// stamped with a schema version this consumer does not read, leaves the
+    /// cache instead of serving its last accepted value. A rejected tombstone
+    /// is still dropped.
+    pub fn delete_on_reject(mut self) -> Self {
+        self.delete_on_reject = true;
+        self
+    }
 }
 
 fn header_value(h: &impl Header) -> &[u8] {
     h.value().unwrap_or(&[])
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Pass,
+    Drop,
+    Delete,
+}
+
 /// Every occurrence of a filtered header must pass, and every required header
-/// must be present unless the record is a tombstone.
-fn headers_pass(filters: &[HeaderFilter], r: &Record) -> bool {
-    filters.iter().all(|f| {
+/// must be present unless the record is a tombstone. A rejection deletes when
+/// any rejecting filter asks for it and the record is not a tombstone.
+fn headers_pass(filters: &[HeaderFilter], r: &Record) -> Verdict {
+    let tombstone = is_tombstone(r);
+    let mut verdict = Verdict::Pass;
+    for f in filters {
         let mut seen = false;
+        let mut pass = true;
         for h in r.headers() {
             if h.key() == f.key {
                 seen = true;
                 if !(f.pass)(header_value(h)) {
-                    return false;
+                    pass = false;
+                    break;
                 }
             }
         }
-        seen || !f.required || is_tombstone(r)
-    })
+        if pass && (seen || !f.required || tombstone) {
+            continue;
+        }
+        if f.delete_on_reject && !tombstone {
+            return Verdict::Delete;
+        }
+        verdict = Verdict::Drop;
+    }
+    verdict
 }
 
 fn is_tombstone(r: &Record) -> bool {
@@ -566,13 +610,17 @@ where
 {
     fn apply(&mut self, r: &Record, live: bool) {
         let at = || format!("{}[{}]@{}", r.topic(), r.partition(), r.offset());
-        if !headers_pass(&self.opts.header_filters, r) {
+        let verdict = headers_pass(&self.opts.header_filters, r);
+        if verdict == Verdict::Drop {
             return;
         }
         let k = match wire::decode::<K>(r.key().map_or(&[][..], Vec::as_slice)) {
             Ok(k) => k,
             Err(e) => return (self.on_error)(format!("{}: key: {e}", at())),
         };
+        if verdict == Verdict::Delete {
+            return self.remove(live, &k);
+        }
         let value = match r.value() {
             Some(v) if !v.is_empty() => v.as_slice(),
             _ => return self.remove(live, &k),
@@ -593,7 +641,13 @@ where
         }
         let mut v = match wire::decode::<V>(value) {
             Ok(v) => v,
-            Err(e) => return (self.on_error)(format!("{}: value: {e}", at())),
+            Err(e) => {
+                (self.on_error)(format!("{}: value: {e}", at()));
+                if self.opts.delete_on_decode_error {
+                    self.remove(live, &k);
+                }
+                return;
+            }
         };
         for (keep, delete_on_reject) in &self.opts.value_filters {
             if !catch_unwind(AssertUnwindSafe(|| keep(&v))).unwrap_or(false) {

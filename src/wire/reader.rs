@@ -168,8 +168,9 @@ impl<'a> Reader<'a> {
                     0xd2 => i32::from_be_bytes(self.be()?) as i64,
                     _ => i64::from_be_bytes(self.be()?),
                 };
-                u64::try_from(v)
-                    .map_err(|_| Error::new(format!("integer {v} is negative, and u64 holds none")))?
+                u64::try_from(v).map_err(|_| {
+                    Error::new(format!("integer {v} is negative, and u64 holds none"))
+                })?
             }
             c => return Err(Error::unexpected("an integer", c)),
         })

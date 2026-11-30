@@ -260,5 +260,8 @@ fn uint_header_values() {
     // raw-LE rule would be ambiguous at this width.
     assert_eq!(u16::from_header(&[0xcd, 0x01, 0x2c]).unwrap(), 300);
     assert_eq!(u16::from_header(&[0x2c]).unwrap(), 44);
-    assert!(u16::from_header(&[0x2c, 0x01]).is_err(), "raw LE is not a u16 header");
+    assert!(
+        u16::from_header(&[0x2c, 0x01]).is_err(),
+        "raw LE is not a u16 header"
+    );
 }
