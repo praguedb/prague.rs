@@ -288,14 +288,21 @@ async fn filters_and_bad_messages() {
 #[tokio::test]
 async fn rejections_can_evict() {
     let errors = Arc::new(Mutex::new(Vec::new()));
+    let events: Events = Arc::default();
     let cache: Arc<Cache<i64, Item>> = Cache::new("items");
     let mut c = consumer(&errors);
+    let ev = events.clone();
     c.register(
         TOPIC,
         cache.clone(),
         Options::new()
             .header_filter(HeaderFilter::equals("schema-version", [1i32]).delete_on_reject())
-            .delete_on_decode_error(),
+            .delete_on_decode_error()
+            .after(move |u, k, _cur, old: Option<&Arc<Item>>| {
+                ev.lock()
+                    .unwrap()
+                    .push((u, *k, old.map(|o| o.name.clone())))
+            }),
     )
     .unwrap();
 
@@ -303,27 +310,40 @@ async fn rejections_can_evict() {
         headers: vec![("x-region", b"eu"), ("schema-version", version)],
         ..m
     };
-    let batch = vec![
+    // The replay: offsets 0..3, ending at 3.
+    let replay = vec![
         v(b"\x01", put(1, "a")),
         v(b"\x01", put(2, "b")),
         v(b"\x01", put(3, "c")),
-        put(4, "no version"),       // an absent header passes
+    ];
+    let live = vec![
+        put(4, "no version"),       // an absent header passes: Add
         v(b"\x02", put(1, "a v2")), // rejected: evicts 1
-        v(b"\x02", tombstone(2)),   // a rejected tombstone is still dropped
+        v(b"\x02", tombstone(2)),   // rejected, and still deletes 2
         Msg {
             value: Some(vec![0xc1]),
             ..v(b"\x01", put(3, "x"))
-        }, // undecodable: reported and evicts 3
-        v(b"\x02", put(9, "never")), // rejected, nothing to evict
+        }, // undecodable: reported, evicts 3
+        v(b"\x02", put(9, "never")), // rejected, nothing to evict: no event
     ];
-    let n = batch.len() as i64;
-    let loaded = c.loaded();
-    let probe = loaded.clone();
-    run_until(c, mock(n, vec![batch]), move || probe.is_loaded()).await;
+    let ev = events.clone();
+    run_until(c, mock(3, vec![replay, live]), move || {
+        ev.lock().unwrap().len() >= 4
+    })
+    .await;
 
+    assert_eq!(
+        *events.lock().unwrap(),
+        [
+            (UpdateType::Add, 4, None),
+            (UpdateType::Delete, 1, Some("a".into())),
+            (UpdateType::Delete, 2, Some("b".into())),
+            (UpdateType::Delete, 3, Some("c".into())),
+        ]
+    );
     let mut keys: Vec<i64> = cache.query().execute().items.iter().map(|i| i.id).collect();
     keys.sort();
-    assert_eq!(keys, vec![2, 4]);
+    assert_eq!(keys, vec![4]);
     let errors = errors.lock().unwrap();
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].contains("@6: value"), "{errors:?}");

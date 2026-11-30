@@ -476,8 +476,8 @@ impl HeaderFilter {
     /// A record this filter rejects also removes what the cache holds under
     /// its key, so a key whose record stops matching, such as one now
     /// stamped with a schema version this consumer does not read, leaves the
-    /// cache instead of serving its last accepted value. A rejected tombstone
-    /// is still dropped.
+    /// cache instead of serving its last accepted value. A tombstone this
+    /// filter rejects deletes too, as it would have had it passed.
     pub fn delete_on_reject(mut self) -> Self {
         self.delete_on_reject = true;
         self
@@ -497,11 +497,15 @@ enum Verdict {
 
 /// Every occurrence of a filtered header must pass, and every required header
 /// must be present unless the record is a tombstone. A rejection deletes when
-/// any rejecting filter asks for it and the record is not a tombstone.
-fn headers_pass(filters: &[HeaderFilter], r: &Record) -> Verdict {
+/// any rejecting filter asks for it.
+fn header_verdict(filters: &[HeaderFilter], r: &Record) -> Verdict {
     let tombstone = is_tombstone(r);
     let mut verdict = Verdict::Pass;
     for f in filters {
+        // Once dropped, only a filter that can still delete is worth running.
+        if verdict == Verdict::Drop && !f.delete_on_reject {
+            continue;
+        }
         let mut seen = false;
         let mut pass = true;
         for h in r.headers() {
@@ -516,7 +520,7 @@ fn headers_pass(filters: &[HeaderFilter], r: &Record) -> Verdict {
         if pass && (seen || !f.required || tombstone) {
             continue;
         }
-        if f.delete_on_reject && !tombstone {
+        if f.delete_on_reject {
             return Verdict::Delete;
         }
         verdict = Verdict::Drop;
@@ -610,7 +614,7 @@ where
 {
     fn apply(&mut self, r: &Record, live: bool) {
         let at = || format!("{}[{}]@{}", r.topic(), r.partition(), r.offset());
-        let verdict = headers_pass(&self.opts.header_filters, r);
+        let verdict = header_verdict(&self.opts.header_filters, r);
         if verdict == Verdict::Drop {
             return;
         }
@@ -618,9 +622,6 @@ where
             Ok(k) => k,
             Err(e) => return (self.on_error)(format!("{}: key: {e}", at())),
         };
-        if verdict == Verdict::Delete {
-            return self.remove(live, &k);
-        }
         let value = match r.value() {
             Some(v) if !v.is_empty() => v.as_slice(),
             _ => return self.remove(live, &k),
@@ -633,6 +634,9 @@ where
             .all(|keep| catch_unwind(AssertUnwindSafe(|| keep(&k))).unwrap_or(false))
         {
             return;
+        }
+        if verdict == Verdict::Delete {
+            return self.remove(live, &k);
         }
         // Prague producers re-publish unchanged state; skip the decode outright.
         let fp = self.fingerprint(r, value);

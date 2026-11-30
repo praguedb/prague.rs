@@ -190,6 +190,10 @@ where
 
     /// Deletes `k` and returns what was stored.
     pub fn remove(&self, k: &K) -> Option<Arc<V>> {
+        // A miss, common for evictions of keys never held, takes no write lock.
+        if !self.read().items.contains_key(k) {
+            return None;
+        }
         let mut inner = self.write();
         let e = inner.items.remove(k)?;
         for ix in inner.indexes.iter_mut() {

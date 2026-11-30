@@ -127,8 +127,8 @@ empty, the query returns before fetching anything. A lane from another cache's i
   MessagePack nil). A filter checks every occurrence of its header and passes when the header is
   absent, except `exists`. A tombstone missing a required header still applies, so a delete cannot
   pin a key. A filter built with `.delete_on_reject()` also removes the key when it rejects a
-  record, for example one stamped with a schema version this consumer does not read. A rejected
-  tombstone is still dropped.
+  record, for example one stamped with a schema version this consumer does not read. A tombstone
+  it rejects deletes too.
 - Key filters, then value filters, run next. A value filter can delete the key on rejection. A
   filter that panics rejects; the consumer keeps going.
 - A value that does not decode is reported through `on_error` and skipped, and the cache keeps the
