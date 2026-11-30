@@ -19,11 +19,12 @@ impl Uuid {
         if b.len() != 36 || b[8] != b'-' || b[13] != b'-' || b[18] != b'-' || b[23] != b'-' {
             return Err(bad());
         }
+        // Where each byte's two hex digits start in the 8-4-4-4-12 form.
+        const AT: [usize; 16] = [0, 2, 4, 6, 9, 11, 14, 16, 19, 21, 24, 26, 28, 30, 32, 34];
         let mut out = [0u8; 16];
-        let mut nibbles = b.iter().filter(|&&c| c != b'-');
-        for byte in &mut out {
-            let hi = hex(*nibbles.next().ok_or_else(bad)?).ok_or_else(bad)?;
-            let lo = hex(*nibbles.next().ok_or_else(bad)?).ok_or_else(bad)?;
+        for (byte, &i) in out.iter_mut().zip(&AT) {
+            let hi = hex(b[i]).ok_or_else(bad)?;
+            let lo = hex(b[i + 1]).ok_or_else(bad)?;
             *byte = hi << 4 | lo;
         }
         Ok(Uuid(out))
@@ -51,6 +52,7 @@ impl Uuid {
     }
 }
 
+#[inline]
 fn hex(c: u8) -> Option<u8> {
     match c {
         b'0'..=b'9' => Some(c - b'0'),

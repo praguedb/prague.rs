@@ -201,12 +201,12 @@ fn pages_and_counts_match_brute_force() {
     // Total, as sort() asks of a paged query: scores tie often, ids break it.
     let by = |a: &Row, b: &Row| b.2.cmp(&a.2).then(a.0.cmp(&b.0));
 
-    type Lane = fn(
-        &prague::ManyIndex<i32, Row, i32>,
-        &RangeIndex<i32, Row, i32>,
-        &UniqueIndex<i32, Row, i32>,
-    ) -> prague::Lane<i32, Row>;
-    let lanes: [(&str, Lane, fn(&Row) -> bool); 4] = [
+    type Many = prague::ManyIndex<i32, Row, i32>;
+    type Range = RangeIndex<i32, Row, i32>;
+    type Unique = UniqueIndex<i32, Row, i32>;
+    type Lane = fn(&Many, &Range, &Unique) -> prague::Lane<i32, Row>;
+    type Case = (&'static str, Lane, fn(&Row) -> bool);
+    let lanes: [Case; 4] = [
         ("many", |g, _, _| g.any_of([1, 3]), |r| r.1 == 1 || r.1 == 3),
         (
             "range",

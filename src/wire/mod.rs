@@ -26,6 +26,8 @@ impl Error {
         Self { msg: msg.into() }
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn unexpected(want: &str, marker: u8) -> Self {
         Self::new(format!("expected {want}, found marker {marker:#04x}"))
     }
@@ -93,6 +95,7 @@ pub trait Decode: Sized {
 
 /// Decodes one value from the start of `b`. Bytes after it are ignored, as
 /// MessagePack-CSharp ignores them.
+#[inline]
 pub fn decode<T: Decode>(b: &[u8]) -> Result<T, Error> {
     T::decode(&mut Reader::new(b))
 }
@@ -106,6 +109,7 @@ macro_rules! nil_default {
 }
 
 impl Decode for bool {
+    #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         nil_default!(r);
         r.read_bool()
@@ -113,6 +117,7 @@ impl Decode for bool {
 }
 
 impl Decode for i32 {
+    #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         nil_default!(r);
         r.read_i32()
@@ -123,6 +128,7 @@ impl Decode for i32 {
 // widths above: nil is the default, and a value the member's width cannot
 // hold is an error, not a truncation.
 impl Decode for i8 {
+    #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         nil_default!(r);
         r.read_i8()
@@ -130,6 +136,7 @@ impl Decode for i8 {
 }
 
 impl Decode for i16 {
+    #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         nil_default!(r);
         r.read_i16()
@@ -137,6 +144,7 @@ impl Decode for i16 {
 }
 
 impl Decode for u8 {
+    #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         nil_default!(r);
         r.read_u8()
@@ -144,6 +152,7 @@ impl Decode for u8 {
 }
 
 impl Decode for u16 {
+    #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         nil_default!(r);
         r.read_u16()
@@ -151,6 +160,7 @@ impl Decode for u16 {
 }
 
 impl Decode for u32 {
+    #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         nil_default!(r);
         r.read_u32()
@@ -158,6 +168,7 @@ impl Decode for u32 {
 }
 
 impl Decode for u64 {
+    #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         nil_default!(r);
         r.read_u64()
@@ -165,6 +176,7 @@ impl Decode for u64 {
 }
 
 impl Decode for i64 {
+    #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         nil_default!(r);
         r.read_i64()
@@ -172,6 +184,7 @@ impl Decode for i64 {
 }
 
 impl Decode for f64 {
+    #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         nil_default!(r);
         r.read_f64()
@@ -179,6 +192,7 @@ impl Decode for f64 {
 }
 
 impl Decode for String {
+    #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         nil_default!(r);
         r.read_str().map(str::to_owned)
@@ -186,6 +200,7 @@ impl Decode for String {
 }
 
 impl<T: Decode> Decode for Option<T> {
+    #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         if r.try_nil()? {
             return Ok(None);
@@ -195,6 +210,7 @@ impl<T: Decode> Decode for Option<T> {
 }
 
 impl<T: Decode> Decode for Vec<T> {
+    #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         nil_default!(r);
         let n = r.read_array_len()?;
@@ -210,6 +226,7 @@ impl<T: Decode> Decode for Vec<T> {
 /// MessagePack-CSharp writes System.Decimal as its invariant-culture string
 /// ("12.3400"), so that is the form read; numeric forms are taken too.
 impl Decode for Decimal {
+    #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         nil_default!(r);
         match r.peek_kind()? {

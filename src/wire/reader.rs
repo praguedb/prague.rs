@@ -26,28 +26,35 @@ pub enum Kind {
 }
 
 impl<'a> Reader<'a> {
+    #[inline]
     pub fn new(buf: &'a [u8]) -> Self {
         Self { buf, pos: 0 }
     }
 
     /// The bytes not read yet.
+    #[inline]
     pub fn remaining(&self) -> &'a [u8] {
         &self.buf[self.pos..]
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.pos >= self.buf.len()
     }
 
+    #[cold]
+    #[inline(never)]
     fn eof() -> Error {
         Error::new("unexpected end of input")
     }
 
+    #[inline]
     pub fn peek(&self) -> Result<u8, Error> {
         self.buf.get(self.pos).copied().ok_or_else(Self::eof)
     }
 
     /// The kind of the next value.
+    #[inline]
     pub fn peek_kind(&self) -> Result<Kind, Error> {
         Ok(match self.peek()? {
             0xc0 => Kind::Nil,
@@ -63,12 +70,14 @@ impl<'a> Reader<'a> {
         })
     }
 
+    #[inline]
     fn byte(&mut self) -> Result<u8, Error> {
         let b = self.peek()?;
         self.pos += 1;
         Ok(b)
     }
 
+    #[inline]
     fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
         let end = self
             .pos
@@ -80,21 +89,26 @@ impl<'a> Reader<'a> {
         Ok(s)
     }
 
+    #[inline]
     fn be<const N: usize>(&mut self) -> Result<[u8; N], Error> {
         Ok(self.take(N)?.try_into().expect("take returns N bytes"))
     }
 
+    #[inline]
     fn len8(&mut self) -> Result<usize, Error> {
         Ok(self.byte()? as usize)
     }
+    #[inline]
     fn len16(&mut self) -> Result<usize, Error> {
         Ok(u16::from_be_bytes(self.be()?) as usize)
     }
+    #[inline]
     fn len32(&mut self) -> Result<usize, Error> {
         Ok(u32::from_be_bytes(self.be()?) as usize)
     }
 
     /// Consumes a nil and reports true, or leaves anything else unread.
+    #[inline]
     pub fn try_nil(&mut self) -> Result<bool, Error> {
         if self.peek()? == 0xc0 {
             self.pos += 1;
@@ -103,6 +117,7 @@ impl<'a> Reader<'a> {
         Ok(false)
     }
 
+    #[inline]
     pub fn read_bool(&mut self) -> Result<bool, Error> {
         match self.byte()? {
             0xc2 => Ok(false),
@@ -112,6 +127,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Any MessagePack integer that fits an i64.
+    #[inline]
     pub fn read_i64(&mut self) -> Result<i64, Error> {
         let c = self.byte()?;
         Ok(match c {
@@ -133,17 +149,20 @@ impl<'a> Reader<'a> {
     }
 
     /// Any MessagePack integer that fits an i32.
+    #[inline]
     pub fn read_i32(&mut self) -> Result<i32, Error> {
         let v = self.read_i64()?;
         i32::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows i32")))
     }
 
     /// Any MessagePack integer that fits an i16 or an i8.
+    #[inline]
     pub fn read_i16(&mut self) -> Result<i16, Error> {
         let v = self.read_i64()?;
         i16::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows i16")))
     }
 
+    #[inline]
     pub fn read_i8(&mut self) -> Result<i8, Error> {
         let v = self.read_i64()?;
         i8::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows i8")))
@@ -152,6 +171,7 @@ impl<'a> Reader<'a> {
     /// Any MessagePack integer, however wide: the one reader a `uint64`
     /// member has, since a value past `i64::MAX` is a legal wire value. A
     /// negative form is refused, not truncated.
+    #[inline]
     pub fn read_u64(&mut self) -> Result<u64, Error> {
         let c = self.byte()?;
         Ok(match c {
@@ -168,30 +188,35 @@ impl<'a> Reader<'a> {
                     0xd2 => i32::from_be_bytes(self.be()?) as i64,
                     _ => i64::from_be_bytes(self.be()?),
                 };
-                u64::try_from(v)
-                    .map_err(|_| Error::new(format!("integer {v} is negative, and u64 holds none")))?
+                u64::try_from(v).map_err(|_| {
+                    Error::new(format!("integer {v} is negative, and u64 holds none"))
+                })?
             }
             c => return Err(Error::unexpected("an integer", c)),
         })
     }
 
     /// Any MessagePack integer that fits a u32, a u16 or a u8.
+    #[inline]
     pub fn read_u32(&mut self) -> Result<u32, Error> {
         let v = self.read_u64()?;
         u32::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows u32")))
     }
 
+    #[inline]
     pub fn read_u16(&mut self) -> Result<u16, Error> {
         let v = self.read_u64()?;
         u16::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows u16")))
     }
 
+    #[inline]
     pub fn read_u8(&mut self) -> Result<u8, Error> {
         let v = self.read_u64()?;
         u8::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows u8")))
     }
 
     /// A float32, a float64, or an integer.
+    #[inline]
     pub fn read_f64(&mut self) -> Result<f64, Error> {
         match self.peek()? {
             0xca => {
@@ -206,6 +231,7 @@ impl<'a> Reader<'a> {
         }
     }
 
+    #[inline]
     pub fn read_str(&mut self) -> Result<&'a str, Error> {
         let c = self.byte()?;
         let n = match c {
@@ -219,6 +245,7 @@ impl<'a> Reader<'a> {
             .map_err(|e| Error::new(format!("string is not UTF-8: {e}")))
     }
 
+    #[inline]
     pub fn read_bin(&mut self) -> Result<&'a [u8], Error> {
         let c = self.byte()?;
         let n = match c {
@@ -231,6 +258,7 @@ impl<'a> Reader<'a> {
     }
 
     /// An extension's type and payload.
+    #[inline]
     pub fn read_ext(&mut self) -> Result<(i8, &'a [u8]), Error> {
         let c = self.byte()?;
         let n = match c {
@@ -248,6 +276,7 @@ impl<'a> Reader<'a> {
         Ok((ty, self.take(n)?))
     }
 
+    #[inline]
     pub fn read_array_len(&mut self) -> Result<usize, Error> {
         let c = self.byte()?;
         match c {
@@ -258,6 +287,7 @@ impl<'a> Reader<'a> {
         }
     }
 
+    #[inline]
     pub fn read_map_len(&mut self) -> Result<usize, Error> {
         let c = self.byte()?;
         match c {
