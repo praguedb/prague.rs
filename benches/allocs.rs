@@ -142,6 +142,24 @@ fn encoded(id: i64) -> Vec<u8> {
     b
 }
 
+#[path = "common/rows.rs"]
+mod rows;
+use rows::{RowIStr, RowString, encoded_row};
+
+/// Decodes `n` rows and keeps them: bytes allocated is what they retain.
+fn retained<T: Decode>(name: &str, rows: &[Vec<u8>]) -> Vec<T> {
+    let (a0, b0) = (ALLOCS.load(Relaxed), BYTES.load(Relaxed));
+    let kept: Vec<T> = rows.iter().map(|b| wire::decode::<T>(b).unwrap()).collect();
+    let (a, b) = (ALLOCS.load(Relaxed) - a0, BYTES.load(Relaxed) - b0);
+    let n = rows.len() as f64;
+    println!(
+        "{name:<34} {:>10.2} allocs/row {:>11.1} bytes/row",
+        a as f64 / n,
+        b as f64 / n
+    );
+    kept
+}
+
 fn main() {
     let cache: Arc<Cache<i64, Product>> = Cache::new("products");
     for id in 0..N {
@@ -226,4 +244,10 @@ fn main() {
         let v = updates.next().unwrap();
         fresh.apply(v.id, v, 2, 0)
     });
+
+    // Interning: 100k rows decoded and kept, strings as String, then as IStr.
+    let rows: Vec<Vec<u8>> = (0..N).map(encoded_row).collect();
+    let a = retained::<RowString>("intern/100k_rows_string", &rows);
+    let b = retained::<RowIStr>("intern/100k_rows_istr", &rows);
+    black_box((a, b));
 }

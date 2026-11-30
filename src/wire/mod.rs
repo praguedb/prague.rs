@@ -4,10 +4,12 @@
 //! [`Date`], [`Bytes`], [`Raw`]). Application code rarely needs more than
 //! [`decode`].
 
+mod intern;
 mod reader;
 mod time;
 mod types;
 
+pub use intern::{IStr, intern};
 pub use reader::{Kind, Reader};
 pub use rust_decimal::Decimal;
 pub use time::{Date, Timestamp};

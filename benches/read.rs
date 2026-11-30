@@ -267,11 +267,21 @@ fn concurrent(c: &mut Criterion) {
     g.finish();
 }
 
+#[path = "common/rows.rs"]
+mod rows;
+
 fn decode(c: &mut Criterion) {
     let bytes = encoded(4242);
     assert_eq!(wire::decode::<Product>(&bytes).unwrap().sku, "SKU-00004242");
     let mut g = c.benchmark_group("decode");
     g.throughput(Throughput::Bytes(bytes.len() as u64));
+    let row = rows::encoded_row(4242);
+    g.bench_function("row_strings", |b| {
+        b.iter(|| black_box(wire::decode::<rows::RowString>(black_box(&row))))
+    });
+    g.bench_function("row_interned", |b| {
+        b.iter(|| black_box(wire::decode::<rows::RowIStr>(black_box(&row))))
+    });
     g.bench_function("product", |b| {
         b.iter(|| black_box(wire::decode::<Product>(black_box(&bytes))))
     });
