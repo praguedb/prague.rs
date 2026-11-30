@@ -154,6 +154,40 @@ Values are `Arc`s. There are no prepared or frozen queries or global last-update
 compares bytes, not Prague's structural equality, so a re-encoding that changes bytes without
 changing data counts as `Update`.
 
+## Performance
+
+Benchmarks live in `benches/`: `cargo bench --bench read` (point reads, index lanes, queries,
+joins, decode, concurrent readers, ingest), `cargo bench --bench kafka` (a 100k-record load
+through Confluent's MockConsumer) and `cargo bench --bench allocs` (allocations and bytes per
+operation, counted by a wrapping global allocator).
+
+- Maps hash with foldhash, not SipHash. Cache keys and indexed values come from the producer's
+  data, not from a client's request.
+- The cache's lock is sharded: a reader locks its thread's shard, a writer all of them. Readers on
+  different cores do not contend, and a writer blocks them only while it applies a batch.
+- The Kafka feed decodes and filters a record outside the lock, then writes up to 128 records under
+  one write lock. `after` handlers run once their batch is in the cache, in record order, outside
+  the lock.
+- Index buckets hold each key's value, so a lane yields it without a second lookup. A bucket of up
+  to 8 entries is an inline vector.
+- A lane whose index knows its size answers `count()` and an unsorted page's total without visiting
+  candidates. A sorted page ending within the first 1024 matches is kept in a bounded heap during
+  the scan, so a top-20 query holds 20 references, not every match.
+- `wire::IStr` is an interned string: equal values decoded on one thread share one allocation, and
+  a value already seen allocates nothing. Use it for fields with few distinct values (a currency, a
+  region, a status, a tag).
+
+The library cannot set its consumer's build profile. A service can let the compiler optimize across
+crates, prague's included, in its own `Cargo.toml`:
+
+```toml
+[profile.release]
+lto = "thin"
+codegen-units = 1
+```
+
+and build for its deployment CPU with `RUSTFLAGS="-C target-cpu=native"` (or the exact model).
+
 ## Proof of wire compatibility
 
 The schemas and fixtures are prague.go's, so both consumers are held to the same bytes.
