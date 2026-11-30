@@ -1,10 +1,10 @@
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::hash::Hash;
 use std::ops::Bound;
 use std::sync::Arc;
 
-use crate::cache::{Cache, IndexData, Inner};
+use crate::cache::{Cache, IndexData, Inner, Map, Set};
 
 type Of<V, I> = Arc<dyn Fn(&V) -> Option<I> + Send + Sync>;
 
@@ -70,7 +70,7 @@ where
         if let [one] = self.0.as_slice() {
             return one.each(inner, f);
         }
-        let mut seen = HashSet::new();
+        let mut seen = Set::default();
         for l in &self.0 {
             let done = l.each(inner, &mut |k| {
                 if seen.insert(k.clone()) { f(k) } else { true }
@@ -91,7 +91,7 @@ where
 
 struct UniqueData<K, V, I> {
     of: Of<V, I>,
-    m: HashMap<I, K>,
+    m: Map<I, K>,
 }
 
 impl<K, V, I> IndexData<K, V> for UniqueData<K, V, I>
@@ -154,7 +154,7 @@ where
         let of: Of<V, I> = Arc::new(of);
         let slot = self.register(Box::new(UniqueData {
             of: of.clone(),
-            m: HashMap::new(),
+            m: Map::default(),
         }));
         UniqueIndex {
             c: self.clone(),
@@ -185,7 +185,7 @@ where
         let of: Of<V, I> = Arc::new(of);
         let slot = self.register(Box::new(ManyData {
             of: of.clone(),
-            m: HashMap::new(),
+            m: Map::default(),
         }));
         ManyIndex {
             c: self.clone(),
@@ -262,7 +262,7 @@ where
 struct UniqueLane<K, V, I> {
     slot: usize,
     of: Of<V, I>,
-    set: HashSet<I>,
+    set: Set<I>,
     k: std::marker::PhantomData<fn() -> K>,
 }
 
@@ -297,7 +297,7 @@ where
 
 struct ManyData<K, V, I> {
     of: Of<V, I>,
-    m: HashMap<I, HashSet<K>>,
+    m: Map<I, Set<K>>,
 }
 
 impl<K, V, I> IndexData<K, V> for ManyData<K, V, I>
@@ -363,7 +363,7 @@ where
             .index::<ManyData<K, V, I>>(self.slot)
             .m
             .get(i)
-            .map_or(0, HashSet::len)
+            .map_or(0, Set::len)
     }
 
     /// The lane of values whose indexed field equals `i`.
@@ -389,7 +389,7 @@ where
 struct ManyLane<K, V, I> {
     slot: usize,
     of: Of<V, I>,
-    set: HashSet<I>,
+    set: Set<I>,
     k: std::marker::PhantomData<fn() -> K>,
 }
 
@@ -403,7 +403,7 @@ where
         let m = &inner.index::<ManyData<K, V, I>>(self.slot).m;
         let mut n = 0;
         for i in &self.set {
-            n += m.get(i).map_or(0, HashSet::len);
+            n += m.get(i).map_or(0, Set::len);
             if n > limit {
                 break;
             }
@@ -432,7 +432,7 @@ where
 
 struct RangeData<K, V, I> {
     of: Of<V, I>,
-    t: BTreeMap<I, HashSet<K>>,
+    t: BTreeMap<I, Set<K>>,
 }
 
 impl<K, V, I> IndexData<K, V> for RangeData<K, V, I>
@@ -570,8 +570,8 @@ impl<K, V, I: Ord> RangeLane<K, V, I> {
     /// interval has none (BTreeMap::range would panic on it).
     fn buckets<'a>(
         &'a self,
-        t: &'a BTreeMap<I, HashSet<K>>,
-    ) -> Box<dyn Iterator<Item = &'a HashSet<K>> + 'a> {
+        t: &'a BTreeMap<I, Set<K>>,
+    ) -> Box<dyn Iterator<Item = &'a Set<K>> + 'a> {
         let empty = match (&self.lo, &self.hi) {
             (Bound::Included(a) | Bound::Excluded(a), Bound::Included(b) | Bound::Excluded(b)) => {
                 a > b

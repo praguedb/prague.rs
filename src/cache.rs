@@ -1,5 +1,4 @@
 use std::any::Any;
-use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -30,6 +29,12 @@ pub trait Keyed {
     fn cache_key(&self) -> Self::Key;
 }
 
+/// The maps behind a cache and its indexes. foldhash is several times faster
+/// than SipHash on the short keys caches use; it is seeded per process, and its
+/// input is data a producer wrote, not a request a client controls.
+pub(crate) type Map<K, V> = std::collections::HashMap<K, V, foldhash::fast::RandomState>;
+pub(crate) type Set<K> = std::collections::HashSet<K, foldhash::fast::RandomState>;
+
 pub(crate) struct Entry<V> {
     pub(crate) v: Arc<V>,
     /// Fingerprint of the encoded value; 0 = unknown.
@@ -47,7 +52,7 @@ pub(crate) trait IndexData<K, V>: Send + Sync {
 }
 
 pub(crate) struct Inner<K, V> {
-    pub(crate) items: HashMap<K, Entry<V>>,
+    pub(crate) items: Map<K, Entry<V>>,
     pub(crate) indexes: Vec<Box<dyn IndexData<K, V>>>,
 }
 
@@ -91,7 +96,7 @@ where
             name: name.into(),
             key_of: Box::new(key_of),
             inner: RwLock::new(Inner {
-                items: HashMap::new(),
+                items: Map::default(),
                 indexes: Vec::new(),
             }),
         })

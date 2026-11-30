@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
-use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -152,7 +152,7 @@ impl Consumer {
         let b = CacheBinding {
             cache,
             opts,
-            seed: RandomState::new(),
+            seed: foldhash::quality::RandomState::default(),
             on_error: self.on_error.clone(),
         };
         self.loaded.send_modify(|p| p.push(topic.clone()));
@@ -550,7 +550,9 @@ impl Meta for RecordMeta<'_> {
 struct CacheBinding<K, V> {
     cache: Arc<Cache<K, V>>,
     opts: Options<K, V>,
-    seed: RandomState,
+    /// Seeds the change fingerprint. foldhash's quality variant: 64 bits whose
+    /// collisions are as rare as SipHash's on producer data, several times faster.
+    seed: foldhash::quality::RandomState,
     on_error: Arc<dyn Fn(String) + Send + Sync>,
 }
 
