@@ -17,6 +17,16 @@ Kafka is [`confluent-kafka`](https://crates.io/crates/confluent-kafka) 1.0, Conf
 client. The MessagePack reader is this crate's own (`prague::wire`), so the decode path has no
 dependency beyond `rust_decimal`.
 
+The default features keep the client's own defaults (every codec, TLS on rustls). A consumer that
+builds the client lean turns them off and names what its cluster needs:
+
+```toml
+prague = { version = "0.1", default-features = false, features = ["kafka", "gzip", "snappy", "lz4"] }
+```
+
+`kafka` alone has no compression codec and no TLS; `gzip`, `snappy`, `lz4`, `zstd` and `tls` add
+one each, and `kafka-client-defaults` all of them.
+
 ## Generate the contracts
 
 ```bash
