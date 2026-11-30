@@ -42,3 +42,7 @@ harness = false
 name = "kafka"
 harness = false
 required-features = ["kafka"]
+
+[[bench]]
+name = "allocs"
+harness = false

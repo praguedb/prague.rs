@@ -36,13 +36,17 @@ where
     R: Send + Sync + 'static,
 {
     let r = right.read();
-    rows.into_iter()
-        .map(|left| {
+    let rows = rows.into_iter();
+    // Sized for every row kept: a filter hides the length from collect().
+    let mut out = Vec::with_capacity(rows.size_hint().0);
+    out.extend(
+        rows.map(|left| {
             let right = fk(&left).and_then(|k| r.items.get(&k).map(|e| e.v.clone()));
             One { left, right }
         })
-        .filter(|j| !inner || j.right.is_some())
-        .collect()
+        .filter(|j| !inner || j.right.is_some()),
+    );
+    out
 }
 
 /// Pairs each row with the right values whose indexed foreign key equals
@@ -60,11 +64,14 @@ where
     I: Eq + Hash + Clone + Send + Sync + 'static,
 {
     let r = by.c.read();
-    rows.into_iter()
-        .map(|left| {
+    let rows = rows.into_iter();
+    let mut out = Vec::with_capacity(rows.size_hint().0);
+    out.extend(
+        rows.map(|left| {
             let right = by.lookup_locked(&r, &key(&left));
             Many { left, right }
         })
-        .filter(|j| !inner || !j.right.is_empty())
-        .collect()
+        .filter(|j| !inner || !j.right.is_empty()),
+    );
+    out
 }

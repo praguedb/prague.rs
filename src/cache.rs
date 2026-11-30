@@ -181,9 +181,11 @@ where
     /// The values found for `keys`, in key order, skipping misses.
     pub fn get_many<'a>(&self, keys: impl IntoIterator<Item = &'a K>) -> Vec<Arc<V>> {
         let inner = self.read();
-        keys.into_iter()
-            .filter_map(|k| inner.items.get(k).map(|e| e.v.clone()))
-            .collect()
+        let keys = keys.into_iter();
+        // Sized for every key hitting: one allocation instead of a doubling run.
+        let mut out = Vec::with_capacity(keys.size_hint().0);
+        out.extend(keys.filter_map(|k| inner.items.get(k).map(|e| e.v.clone())));
+        out
     }
 
     /// The Unix-ms timestamp of `k`'s last write.
