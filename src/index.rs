@@ -111,6 +111,49 @@ where
     }
 }
 
+// ---- Lane values ----------------------------------------------------------
+
+/// The indexed values a lane asks for. `eq` is the common case: one value,
+/// held inline, so building the lane allocates nothing for it.
+pub(crate) enum Values<I> {
+    One(I),
+    Set(Set<I>),
+}
+
+impl<I: Eq + Hash> Values<I> {
+    fn of(is: impl IntoIterator<Item = I>) -> Self {
+        let mut it = is.into_iter();
+        match (it.next(), it.next()) {
+            (Some(a), None) => Values::One(a),
+            (a, b) => Values::Set(a.into_iter().chain(b).chain(it).collect()),
+        }
+    }
+
+    #[inline]
+    fn contains(&self, i: &I) -> bool {
+        match self {
+            Values::One(a) => a == i,
+            Values::Set(s) => s.contains(i),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Values::One(_) => 1,
+            Values::Set(s) => s.len(),
+        }
+    }
+
+    #[inline]
+    fn iter(&self) -> impl Iterator<Item = &I> {
+        let (one, set) = match self {
+            Values::One(a) => (Some(a), None),
+            Values::Set(s) => (None, Some(s.iter())),
+        };
+        one.into_iter().chain(set.into_iter().flatten())
+    }
+}
+
 // ---- Buckets ---------------------------------------------------------------
 
 /// The keys (and values) sharing one indexed value. Most buckets of a range
@@ -371,7 +414,7 @@ where
 
     /// The lane of values whose indexed field is any of `is`.
     pub fn any_of(&self, is: impl IntoIterator<Item = I>) -> Lane<K, V> {
-        let set = is.into_iter().collect();
+        let set = Values::of(is);
         Lane {
             cache: cache_id(&self.c),
             imp: Box::new(UniqueLane::<K, V, I> {
@@ -387,7 +430,7 @@ where
 struct UniqueLane<K, V, I> {
     slot: usize,
     of: Of<V, I>,
-    set: Set<I>,
+    set: Values<I>,
     k: std::marker::PhantomData<fn() -> K>,
 }
 
@@ -407,7 +450,7 @@ where
         f: &mut dyn FnMut(&'i K, &'i Arc<V>) -> bool,
     ) -> bool {
         let m = &inner.index::<UniqueData<K, V, I>>(self.slot).m;
-        for i in &self.set {
+        for i in self.set.iter() {
             if let Some((k, v)) = m.get(i)
                 && !f(k, v)
             {
@@ -516,7 +559,7 @@ where
 
     /// The lane of values whose indexed field is any of `is`.
     pub fn any_of(&self, is: impl IntoIterator<Item = I>) -> Lane<K, V> {
-        let set = is.into_iter().collect();
+        let set = Values::of(is);
         Lane {
             cache: cache_id(&self.c),
             imp: Box::new(ManyLane::<K, V, I> {
@@ -532,7 +575,7 @@ where
 struct ManyLane<K, V, I> {
     slot: usize,
     of: Of<V, I>,
-    set: Set<I>,
+    set: Values<I>,
     k: std::marker::PhantomData<fn() -> K>,
 }
 
@@ -545,7 +588,7 @@ where
     fn estimate(&self, inner: &Inner<K, V>, limit: usize) -> usize {
         let m = &inner.index::<ManyData<K, V, I>>(self.slot).m;
         let mut n = 0;
-        for i in &self.set {
+        for i in self.set.iter() {
             n += m.get(i).map_or(0, Bucket::len);
             if n > limit {
                 break;
@@ -560,7 +603,7 @@ where
         f: &mut dyn FnMut(&'i K, &'i Arc<V>) -> bool,
     ) -> bool {
         let m = &inner.index::<ManyData<K, V, I>>(self.slot).m;
-        for i in &self.set {
+        for i in self.set.iter() {
             if let Some(b) = m.get(i)
                 && !b.each(f)
             {
