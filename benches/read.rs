@@ -229,6 +229,41 @@ fn concurrent(c: &mut Criterion) {
             })
         });
     }
+    // Readers while one writer rewrites values as fast as it can: what a
+    // write's lock costs the readers.
+    const PER: usize = 200_000;
+    g.throughput(Throughput::Elements((4 * PER) as u64));
+    g.bench_function("get_x4_with_writer", |b| {
+        let values: Vec<Product> = (0..1000).map(|i| product(i * 97 % N)).collect();
+        b.iter(|| {
+            let done = std::sync::atomic::AtomicBool::new(false);
+            thread::scope(|s| {
+                let (cache, done, values) = (&cache, &done, &values);
+                s.spawn(move || {
+                    let mut i = 0;
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        cache.upsert(values[i % values.len()].clone(), 0);
+                        i += 1;
+                    }
+                });
+                let readers: Vec<_> = (0..4)
+                    .map(|t| {
+                        s.spawn(move || {
+                            let mut k = t as i64;
+                            for _ in 0..PER {
+                                k = (k * 31 + 7) % N;
+                                black_box(cache.get(&k));
+                            }
+                        })
+                    })
+                    .collect();
+                for r in readers {
+                    r.join().unwrap();
+                }
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+            })
+        })
+    });
     g.finish();
 }
 

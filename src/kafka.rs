@@ -566,7 +566,7 @@ enum Op<K, V> {
 
 /// Writes staged per flush, at most: the write lock is held for one flush, so
 /// this bounds how long a reader can wait behind it.
-const FLUSH_EVERY: usize = 512;
+const FLUSH_EVERY: usize = 128;
 
 struct CacheBinding<K, V> {
     cache: Arc<Cache<K, V>>,
