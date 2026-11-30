@@ -8,13 +8,24 @@ repository = "https://github.com/praguedb/prague.rs"
 publish = false
 
 [features]
-default = ["kafka"]
-# The Kafka feeder, on Confluent's native Rust client.
+default = ["kafka", "kafka-client-defaults"]
+# The Kafka feeder, on Confluent's native Rust client, with none of the client's
+# optional parts: no compression codec and no TLS. Add the ones the cluster
+# needs below, or `kafka-client-defaults` for all of them.
 kafka = ["dep:confluent-kafka", "dep:tokio"]
+# The client's own defaults: every codec, and TLS through rustls on aws-lc-rs.
+kafka-client-defaults = ["kafka", "confluent-kafka/default"]
+# One codec each: a topic written with a codec the client lacks cannot be read.
+gzip = ["kafka", "confluent-kafka/gzip"]
+snappy = ["kafka", "confluent-kafka/snappy"]
+lz4 = ["kafka", "confluent-kafka/lz4"]
+zstd = ["kafka", "confluent-kafka/zstd"]
+# TLS through rustls, with the Mozilla roots.
+tls = ["kafka", "confluent-kafka/rustls", "confluent-kafka/webpki-roots"]
 
 [dependencies]
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
-confluent-kafka = { version = "1", optional = true }
+confluent-kafka = { version = "1", optional = true, default-features = false }
 tokio = { version = "1", features = ["sync", "time", "macros"], optional = true }
 
 [dev-dependencies]
