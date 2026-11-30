@@ -663,6 +663,7 @@ dependencies = [
  "crossbeam-utils",
  "foldhash",
  "rust_decimal",
+ "smallvec",
  "tokio",
 ]
 

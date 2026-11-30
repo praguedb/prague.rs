@@ -49,7 +49,8 @@ type Order<V> = Box<dyn Fn(&V, &V) -> Ordering>;
 /// `sort` orders, `page` slices. Build it with [`Cache::query`].
 pub struct Query<'c, K, V> {
     c: &'c Cache<K, V>,
-    lanes: Vec<Lane<K, V>>,
+    /// Inline up to two: most queries have one or two lanes.
+    lanes: smallvec::SmallVec<[Lane<K, V>; 2]>,
     filters: Vec<Filter<V>>,
     order: Option<Order<V>>,
     skip: usize,
@@ -71,7 +72,7 @@ where
     pub fn query(&self) -> Query<'_, K, V> {
         Query {
             c: self,
-            lanes: Vec::new(),
+            lanes: smallvec::SmallVec::new(),
             filters: Vec::new(),
             order: None,
             skip: 0,
