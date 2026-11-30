@@ -1,7 +1,9 @@
 use std::any::Any;
 use std::fmt;
 use std::hash::Hash;
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::Arc;
+
+use crossbeam_utils::sync::{ShardedLock, ShardedLockReadGuard, ShardedLockWriteGuard};
 
 /// What a write did. The numbering matches Prague (.NET).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -71,7 +73,9 @@ impl<K, V> Inner<K, V> {
 pub struct Cache<K, V> {
     name: String,
     key_of: Box<dyn Fn(&V) -> K + Send + Sync>,
-    pub(crate) inner: RwLock<Inner<K, V>>,
+    /// Sharded: a reader takes one shard's lock, picked by its thread, so readers
+    /// on different cores do not contend on one cache line; a writer takes all.
+    pub(crate) inner: ShardedLock<Inner<K, V>>,
 }
 
 impl<K, V> Cache<K, V>
@@ -95,7 +99,7 @@ where
         Arc::new(Self {
             name: name.into(),
             key_of: Box::new(key_of),
-            inner: RwLock::new(Inner {
+            inner: ShardedLock::new(Inner {
                 items: Map::default(),
                 indexes: Vec::new(),
             }),
@@ -106,13 +110,13 @@ where
         &self.name
     }
 
-    pub(crate) fn read(&self) -> RwLockReadGuard<'_, Inner<K, V>> {
+    pub(crate) fn read(&self) -> ShardedLockReadGuard<'_, Inner<K, V>> {
         // A panic in a reader's closure poisons nothing that matters: the data
         // is only ever changed whole, under the write lock.
         self.inner.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn write(&self) -> RwLockWriteGuard<'_, Inner<K, V>> {
+    fn write(&self) -> ShardedLockWriteGuard<'_, Inner<K, V>> {
         self.inner.write().unwrap_or_else(|e| e.into_inner())
     }
 

@@ -660,6 +660,7 @@ version = "0.1.0"
 dependencies = [
  "confluent-kafka",
  "criterion",
+ "crossbeam-utils",
  "foldhash",
  "rust_decimal",
  "tokio",
