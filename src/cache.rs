@@ -48,7 +48,7 @@ pub(crate) struct Entry<V> {
 /// An index's state, kept inside the cache's lock so a write updates the
 /// value and every index at once, and a read sees them agree.
 pub(crate) trait IndexData<K, V>: Send + Sync {
-    fn add(&mut self, k: &K, v: &V);
+    fn add(&mut self, k: &K, v: &Arc<V>);
     fn remove(&mut self, k: &K, v: &V);
     fn as_any(&self) -> &dyn Any;
 }

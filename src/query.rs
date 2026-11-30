@@ -156,19 +156,16 @@ where
                 return;
             }
         }
-        self.lanes[drive].imp.each(inner, &mut |k| {
-            let Some(e) = inner.items.get(k) else {
-                return true;
-            };
+        self.lanes[drive].imp.each(inner, &mut |_, v| {
             for (i, l) in self.lanes.iter().enumerate() {
-                if i != drive && !l.imp.matches(&e.v) {
+                if i != drive && !l.imp.matches(v) {
                     return true;
                 }
             }
-            if !keep(&e.v) {
+            if !keep(v) {
                 return true;
             }
-            f(&e.v)
+            f(v)
         });
     }
 }
