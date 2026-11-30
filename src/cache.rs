@@ -50,12 +50,57 @@ pub(crate) struct Entry<V> {
 pub(crate) trait IndexData<K, V>: Send + Sync {
     fn add(&mut self, k: &K, v: &Arc<V>);
     fn remove(&mut self, k: &K, v: &V);
+    /// `k` changes from `old` to `new`. An index overrides it to update in
+    /// place when its key is the same for both.
+    fn update(&mut self, k: &K, old: &V, new: &Arc<V>) {
+        self.remove(k, old);
+        self.add(k, new);
+    }
     fn as_any(&self) -> &dyn Any;
 }
 
 pub(crate) struct Inner<K, V> {
     pub(crate) items: Map<K, Entry<V>>,
     pub(crate) indexes: Vec<Box<dyn IndexData<K, V>>>,
+}
+
+impl<K: Eq + Hash, V> Inner<K, V> {
+    /// [`Cache::apply`] under a write lock the caller holds.
+    pub(crate) fn apply(
+        &mut self,
+        k: K,
+        v: Arc<V>,
+        fp: u64,
+        ts: i64,
+    ) -> (UpdateType, Option<Arc<V>>) {
+        let Inner { items, indexes } = self;
+        if let Some(e) = items.get_mut(&k) {
+            if fp != 0 && e.fp == fp {
+                return (UpdateType::Same, Some(e.v.clone()));
+            }
+            for ix in indexes.iter_mut() {
+                ix.update(&k, &e.v, &v);
+            }
+            let old = std::mem::replace(&mut e.v, v);
+            e.fp = fp;
+            e.ts = ts;
+            return (UpdateType::Update, Some(old));
+        }
+        for ix in indexes.iter_mut() {
+            ix.add(&k, &v);
+        }
+        items.insert(k, Entry { v, fp, ts });
+        (UpdateType::Add, None)
+    }
+
+    /// [`Cache::remove`] under a write lock the caller holds.
+    pub(crate) fn remove(&mut self, k: &K) -> Option<Arc<V>> {
+        let e = self.items.remove(k)?;
+        for ix in self.indexes.iter_mut() {
+            ix.remove(k, &e.v);
+        }
+        Some(e.v)
+    }
 }
 
 impl<K, V> Inner<K, V> {
@@ -116,7 +161,7 @@ where
         self.inner.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn write(&self) -> ShardedLockWriteGuard<'_, Inner<K, V>> {
+    pub(crate) fn write(&self) -> ShardedLockWriteGuard<'_, Inner<K, V>> {
         self.inner.write().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -169,26 +214,7 @@ where
     /// Returns what the write did and the value it replaced.
     pub fn apply(&self, k: K, v: V, fp: u64, ts: i64) -> (UpdateType, Option<Arc<V>>) {
         let v = Arc::new(v);
-        let mut inner = self.write();
-        let Inner { items, indexes } = &mut *inner;
-        if let Some(e) = items.get_mut(&k) {
-            if fp != 0 && e.fp == fp {
-                return (UpdateType::Same, Some(e.v.clone()));
-            }
-            for ix in indexes.iter_mut() {
-                ix.remove(&k, &e.v);
-                ix.add(&k, &v);
-            }
-            let old = std::mem::replace(&mut e.v, v);
-            e.fp = fp;
-            e.ts = ts;
-            return (UpdateType::Update, Some(old));
-        }
-        for ix in indexes.iter_mut() {
-            ix.add(&k, &v);
-        }
-        items.insert(k, Entry { v, fp, ts });
-        (UpdateType::Add, None)
+        self.write().apply(k, v, fp, ts)
     }
 
     /// The fingerprint stored for `k`, so a feeder can skip decoding a value it
@@ -203,12 +229,7 @@ where
         if !self.read().items.contains_key(k) {
             return None;
         }
-        let mut inner = self.write();
-        let e = inner.items.remove(k)?;
-        for ix in inner.indexes.iter_mut() {
-            ix.remove(k, &e.v);
-        }
-        Some(e.v)
+        self.write().remove(k)
     }
 
     /// Adds an index, backfilled from what is already stored, and returns its slot.

@@ -111,6 +111,88 @@ where
     }
 }
 
+// ---- Buckets ---------------------------------------------------------------
+
+/// The keys (and values) sharing one indexed value. Most buckets of a range
+/// index on a near-unique field hold one or two entries, so a small bucket is
+/// a vector, scanned linearly, and only a large one pays for a hash map.
+pub(crate) enum Bucket<K, V> {
+    Few(Vec<(K, Arc<V>)>),
+    Many(Map<K, Arc<V>>),
+}
+
+/// Past this many entries a bucket becomes a map.
+const FEW: usize = 8;
+
+impl<K, V> Default for Bucket<K, V> {
+    fn default() -> Self {
+        Bucket::Few(Vec::new())
+    }
+}
+
+impl<K: Eq + Hash, V> Bucket<K, V> {
+    /// Stores `v` under `k`, replacing what `k` held.
+    fn insert(&mut self, k: K, v: Arc<V>) {
+        match self {
+            Bucket::Few(es) => {
+                if let Some(e) = es.iter_mut().find(|e| e.0 == k) {
+                    e.1 = v;
+                } else if es.len() < FEW {
+                    es.push((k, v));
+                } else {
+                    let mut m: Map<K, Arc<V>> = es.drain(..).collect();
+                    m.insert(k, v);
+                    *self = Bucket::Many(m);
+                }
+            }
+            Bucket::Many(m) => {
+                m.insert(k, v);
+            }
+        }
+    }
+
+    fn remove(&mut self, k: &K) {
+        match self {
+            Bucket::Few(es) => {
+                if let Some(i) = es.iter().position(|e| e.0 == *k) {
+                    es.swap_remove(i);
+                }
+            }
+            Bucket::Many(m) => {
+                m.remove(k);
+            }
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Bucket::Few(es) => es.len(),
+            Bucket::Many(m) => m.len(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Calls `f` on every entry until it returns false; reports whether it
+    /// ran to the end.
+    #[inline]
+    fn each<'a>(&'a self, f: &mut dyn FnMut(&'a K, &'a Arc<V>) -> bool) -> bool {
+        match self {
+            Bucket::Few(es) => es.iter().all(|(k, v)| f(k, v)),
+            Bucket::Many(m) => m.iter().all(|(k, v)| f(k, v)),
+        }
+    }
+
+    fn values(&self) -> Vec<Arc<V>> {
+        match self {
+            Bucket::Few(es) => es.iter().map(|e| e.1.clone()).collect(),
+            Bucket::Many(m) => m.values().cloned().collect(),
+        }
+    }
+}
+
 // ---- Unique ----------------------------------------------------------------
 
 /// Each indexed value with its key and the value itself, so a lookup does not
@@ -137,6 +219,23 @@ where
             && self.m.get(&i).is_some_and(|(owner, _)| owner == k)
         {
             self.m.remove(&i);
+        }
+    }
+
+    fn update(&mut self, k: &K, old: &V, new: &Arc<V>) {
+        let (io, inew) = ((self.of)(old), (self.of)(new));
+        if io != inew {
+            self.remove(k, old);
+            return self.add(k, new);
+        }
+        // Same indexed value: the latest write owns it, as add() would make it.
+        if let Some(i) = inew {
+            match self.m.get_mut(&i) {
+                Some(e) => *e = (k.clone(), new.clone()),
+                None => {
+                    self.m.insert(i, (k.clone(), new.clone()));
+                }
+            }
         }
     }
 
@@ -333,7 +432,7 @@ where
 /// Each indexed value with the keys holding it and their values.
 struct ManyData<K, V, I> {
     of: Of<V, I>,
-    m: Map<I, Map<K, Arc<V>>>,
+    m: Map<I, Bucket<K, V>>,
 }
 
 impl<K, V, I> IndexData<K, V> for ManyData<K, V, I>
@@ -356,6 +455,17 @@ where
             if b.is_empty() {
                 self.m.remove(&i);
             }
+        }
+    }
+
+    fn update(&mut self, k: &K, old: &V, new: &Arc<V>) {
+        let (io, inew) = ((self.of)(old), (self.of)(new));
+        if io != inew {
+            self.remove(k, old);
+            return self.add(k, new);
+        }
+        if let Some(i) = inew {
+            self.m.entry(i).or_default().insert(k.clone(), new.clone());
         }
     }
 
@@ -384,7 +494,7 @@ where
 
     pub(crate) fn lookup_locked(&self, inner: &Inner<K, V>, i: &I) -> Vec<Arc<V>> {
         match inner.index::<ManyData<K, V, I>>(self.slot).m.get(i) {
-            Some(b) => b.values().cloned().collect(),
+            Some(b) => b.values(),
             None => Vec::new(),
         }
     }
@@ -396,7 +506,7 @@ where
             .index::<ManyData<K, V, I>>(self.slot)
             .m
             .get(i)
-            .map_or(0, Map::len)
+            .map_or(0, Bucket::len)
     }
 
     /// The lane of values whose indexed field equals `i`.
@@ -436,7 +546,7 @@ where
         let m = &inner.index::<ManyData<K, V, I>>(self.slot).m;
         let mut n = 0;
         for i in &self.set {
-            n += m.get(i).map_or(0, Map::len);
+            n += m.get(i).map_or(0, Bucket::len);
             if n > limit {
                 break;
             }
@@ -451,10 +561,10 @@ where
     ) -> bool {
         let m = &inner.index::<ManyData<K, V, I>>(self.slot).m;
         for i in &self.set {
-            for (k, v) in m.get(i).into_iter().flatten() {
-                if !f(k, v) {
-                    return false;
-                }
+            if let Some(b) = m.get(i)
+                && !b.each(f)
+            {
+                return false;
             }
         }
         true
@@ -475,7 +585,7 @@ where
 /// Each indexed value, in order, with the keys holding it and their values.
 struct RangeData<K, V, I> {
     of: Of<V, I>,
-    t: BTreeMap<I, Map<K, Arc<V>>>,
+    t: BTreeMap<I, Bucket<K, V>>,
 }
 
 impl<K, V, I> IndexData<K, V> for RangeData<K, V, I>
@@ -497,6 +607,20 @@ where
             b.remove(k);
             if b.is_empty() {
                 self.t.remove(&i);
+            }
+        }
+    }
+
+    fn update(&mut self, k: &K, old: &V, new: &Arc<V>) {
+        let (io, inew) = ((self.of)(old), (self.of)(new));
+        if io != inew {
+            self.remove(k, old);
+            return self.add(k, new);
+        }
+        if let Some(i) = inew {
+            match self.t.get_mut(&i) {
+                Some(b) => b.insert(k.clone(), new.clone()),
+                None => self.t.entry(i).or_default().insert(k.clone(), new.clone()),
             }
         }
     }
@@ -613,8 +737,8 @@ impl<K, V, I: Ord> RangeLane<K, V, I> {
     /// interval has none (BTreeMap::range would panic on it).
     fn buckets<'a>(
         &self,
-        t: &'a BTreeMap<I, Map<K, Arc<V>>>,
-    ) -> Box<dyn Iterator<Item = &'a Map<K, Arc<V>>> + 'a> {
+        t: &'a BTreeMap<I, Bucket<K, V>>,
+    ) -> Box<dyn Iterator<Item = &'a Bucket<K, V>> + 'a> {
         let empty = match (&self.lo, &self.hi) {
             (Bound::Included(a) | Bound::Excluded(a), Bound::Included(b) | Bound::Excluded(b)) => {
                 a > b
@@ -659,10 +783,8 @@ where
     ) -> bool {
         let t = &inner.index::<RangeData<K, V, I>>(self.slot).t;
         for b in self.buckets(t) {
-            for (k, v) in b {
-                if !f(k, v) {
-                    return false;
-                }
+            if !b.each(f) {
+                return false;
             }
         }
         true

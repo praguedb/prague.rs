@@ -278,6 +278,50 @@ fn pages_and_counts_match_brute_force() {
     }
 }
 
+/// Buckets grow past their inline size and shrink again; an update that keeps
+/// an index key in place still serves the new value through every index.
+#[test]
+fn buckets_grow_shrink_and_update_in_place() {
+    type Row = (i32, i32, &'static str); // id, group, label
+    let c = Cache::with_key("rows", |r: &Row| r.0);
+    let group = c.add_many(|r: &Row| r.1);
+    let range = c.add_range(|r: &Row| r.1);
+    let id = c.add_unique(|r: &Row| r.0);
+    for i in 0..40 {
+        c.upsert((i, i % 2, "v1"), 0); // two buckets of 20, past the inline size
+    }
+    assert_eq!(group.count(&0), 20);
+    assert_eq!(c.query().with(range.lte(0)).count(), 20);
+    // Same keys, same group: an in-place update in each index.
+    for i in 0..40 {
+        c.upsert((i, i % 2, "v2"), 0);
+    }
+    assert!(group.lookup(&1).iter().all(|r| r.2 == "v2"));
+    assert!(
+        c.query()
+            .with(range.gte(0))
+            .execute()
+            .items
+            .iter()
+            .all(|r| r.2 == "v2")
+    );
+    assert_eq!(id.get(&7).unwrap().2, "v2");
+    assert_eq!(group.count(&1), 20);
+    // Move most of group 0 away, then delete what is left of it.
+    for i in (0..40).step_by(2).skip(3) {
+        c.upsert((i, 5, "moved"), 0);
+    }
+    assert_eq!(group.count(&0), 3);
+    assert_eq!(group.count(&5), 17);
+    assert_eq!(c.query().with(range.gt(1)).count(), 17);
+    for i in [0, 2, 4] {
+        c.remove(&i);
+    }
+    assert_eq!(group.count(&0), 0);
+    assert!(range.min() == Some(1));
+    assert_eq!(c.query().with(group.any_of([0, 1, 5])).count(), 37);
+}
+
 #[test]
 fn updates_move_index_entries() {
     let Fixture {
