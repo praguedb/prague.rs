@@ -85,34 +85,53 @@ where
     /// Runs the query.
     pub fn execute(self) -> Results<V> {
         let inner = self.c.read();
-        let mut all = Vec::new();
+        let end = self.skip.saturating_add(self.take);
         let Some(order) = &self.order else {
-            // Unsorted: collect only the page, count the rest.
+            // Unsorted: collect only the page. The total comes from the index
+            // when it knows it, so the scan stops once the page is full;
+            // otherwise the scan runs on to count.
+            // Without a page there is nothing to stop early for.
+            let known = if end == usize::MAX {
+                None
+            } else {
+                self.exact(&inner)
+            };
+            let mut items = Vec::new();
             let mut n = 0usize;
             self.scan(&inner, &mut |v| {
-                if n >= self.skip && n - self.skip < self.take {
-                    all.push(v.clone());
+                if n >= self.skip && n < end {
+                    items.push(v.clone());
                 }
                 n += 1;
-                true
+                known.is_none() || n < end
             });
             return Results {
-                items: all,
-                total_count: n,
+                items,
+                total_count: known.unwrap_or(n),
             };
         };
+        // Sorted: order references, not Arcs, and clone only the page. Ties
+        // keep scan order, so the result is what a stable sort gives.
+        let mut all: Vec<(usize, &Arc<V>)> = Vec::new();
         self.scan(&inner, &mut |v| {
-            all.push(v.clone());
+            all.push((all.len(), v));
             true
         });
-        all.sort_by(|a, b| order(a, b));
         let total = all.len();
+        let cmp = |a: &(usize, &Arc<V>), b: &(usize, &Arc<V>)| order(a.1, b.1).then(a.0.cmp(&b.0));
         let lo = self.skip.min(total);
-        let hi = lo + self.take.min(total - lo);
-        all.truncate(hi);
-        all.drain(..lo);
+        let hi = end.min(total);
+        if hi < total {
+            // Only the first `hi` matter: select them in linear time.
+            if hi > 0 {
+                all.select_nth_unstable_by(hi - 1, cmp);
+            }
+            all.truncate(hi);
+        }
+        // The comparison is total (position breaks ties), so unstable is exact.
+        all.sort_unstable_by(cmp);
         Results {
-            items: all,
+            items: all[lo..].iter().map(|(_, v)| Arc::clone(v)).collect(),
             total_count: total,
         }
     }
@@ -120,12 +139,24 @@ where
     /// The number of matches, without materializing them.
     pub fn count(self) -> usize {
         let inner = self.c.read();
+        if let Some(n) = self.exact(&inner) {
+            return n;
+        }
         let mut n = 0;
         self.scan(&inner, &mut |_| {
             n += 1;
             true
         });
         n
+    }
+
+    /// The match count when one lane decides the query on its own and its
+    /// index knows the count without a scan.
+    fn exact(&self, inner: &Inner<K, V>) -> Option<usize> {
+        match self.lanes.as_slice() {
+            [one] if self.filters.is_empty() => one.imp.exact(inner),
+            _ => None,
+        }
     }
 
     /// One match, or the first by sort order when set.
@@ -136,7 +167,7 @@ where
     /// Yields every match. The plan: drive from the lane with the fewest
     /// candidates and check the others by value; no lanes means a full scan.
     /// An empty driving lane ends the query before anything is fetched.
-    fn scan(&self, inner: &Inner<K, V>, f: &mut dyn FnMut(&Arc<V>) -> bool) {
+    fn scan<'i>(&self, inner: &'i Inner<K, V>, f: &mut dyn FnMut(&'i Arc<V>) -> bool) {
         let keep = |v: &V| self.filters.iter().all(|p| p(v));
         if self.lanes.is_empty() {
             for e in inner.items.values() {

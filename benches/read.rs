@@ -123,15 +123,21 @@ fn reads(c: &mut Criterion) {
             black_box(cache.get(&keys[i]))
         })
     });
-    g.bench_function("get_miss", |b| b.iter(|| black_box(cache.get(&black_box(-1)))));
+    g.bench_function("get_miss", |b| {
+        b.iter(|| black_box(cache.get(&black_box(-1))))
+    });
     g.throughput(Throughput::Elements(keys.len() as u64));
-    g.bench_function("get_many_1000", |b| b.iter(|| black_box(cache.get_many(&keys))));
+    g.bench_function("get_many_1000", |b| {
+        b.iter(|| black_box(cache.get_many(&keys)))
+    });
     g.throughput(Throughput::Elements(1));
     g.bench_function("unique_get", |b| {
         let sku = "SKU-00004242".to_string();
         b.iter(|| black_box(by_sku.get(&sku)))
     });
-    g.bench_function("many_lookup_1000", |b| b.iter(|| black_box(by_cat.lookup(&42))));
+    g.bench_function("many_lookup_1000", |b| {
+        b.iter(|| black_box(by_cat.lookup(&42)))
+    });
     g.bench_function("query_eq_unique", |b| {
         b.iter(|| {
             black_box(
@@ -171,7 +177,14 @@ fn reads(c: &mut Criterion) {
     });
     g.sample_size(20);
     g.bench_function("scan_filter_count", |b| {
-        b.iter(|| black_box(cache.query().filter(|p| p.published && p.price < 500).count()))
+        b.iter(|| {
+            black_box(
+                cache
+                    .query()
+                    .filter(|p| p.published && p.price < 500)
+                    .count(),
+            )
+        })
     });
     g.bench_function("scan_sorted_page20", |b| {
         b.iter(|| {
@@ -224,9 +237,13 @@ fn decode(c: &mut Criterion) {
     assert_eq!(wire::decode::<Product>(&bytes).unwrap().sku, "SKU-00004242");
     let mut g = c.benchmark_group("decode");
     g.throughput(Throughput::Bytes(bytes.len() as u64));
-    g.bench_function("product", |b| b.iter(|| black_box(wire::decode::<Product>(black_box(&bytes)))));
+    g.bench_function("product", |b| {
+        b.iter(|| black_box(wire::decode::<Product>(black_box(&bytes))))
+    });
     let key = [0xce, 0, 1, 0x86, 0xa0];
-    g.bench_function("key_i64", |b| b.iter(|| black_box(wire::decode::<i64>(black_box(&key)))));
+    g.bench_function("key_i64", |b| {
+        b.iter(|| black_box(wire::decode::<i64>(black_box(&key))))
+    });
     g.finish();
 }
 

@@ -21,9 +21,18 @@ pub(crate) trait LaneImpl<K, V>: Send + Sync {
     /// Counts candidates, stopping once the count exceeds `limit`.
     fn estimate(&self, inner: &Inner<K, V>, limit: usize) -> usize;
     /// Yields candidates until `f` returns false; reports whether it ran to the end.
-    fn each(&self, inner: &Inner<K, V>, f: &mut dyn FnMut(&K, &Arc<V>) -> bool) -> bool;
+    fn each<'i>(
+        &self,
+        inner: &'i Inner<K, V>,
+        f: &mut dyn FnMut(&'i K, &'i Arc<V>) -> bool,
+    ) -> bool;
     /// Whether `v` belongs to the lane.
     fn matches(&self, v: &V) -> bool;
+    /// The exact number of candidates, when the index knows it without
+    /// visiting them.
+    fn exact(&self, _inner: &Inner<K, V>) -> Option<usize> {
+        None
+    }
 }
 
 fn cache_id<K, V>(c: &Arc<Cache<K, V>>) -> usize {
@@ -66,14 +75,22 @@ where
         n
     }
 
-    fn each(&self, inner: &Inner<K, V>, f: &mut dyn FnMut(&K, &Arc<V>) -> bool) -> bool {
+    fn each<'i>(
+        &self,
+        inner: &'i Inner<K, V>,
+        f: &mut dyn FnMut(&'i K, &'i Arc<V>) -> bool,
+    ) -> bool {
         if let [one] = self.0.as_slice() {
             return one.each(inner, f);
         }
         let mut seen = Set::default();
         for l in &self.0 {
             let done = l.each(inner, &mut |k, v| {
-                if seen.insert(k.clone()) { f(k, v) } else { true }
+                if seen.insert(k.clone()) {
+                    f(k, v)
+                } else {
+                    true
+                }
             });
             if !done {
                 return false;
@@ -84,6 +101,13 @@ where
 
     fn matches(&self, v: &V) -> bool {
         self.0.iter().any(|l| l.matches(v))
+    }
+
+    fn exact(&self, inner: &Inner<K, V>) -> Option<usize> {
+        match self.0.as_slice() {
+            [one] => one.exact(inner),
+            _ => None,
+        }
     }
 }
 
@@ -278,7 +302,11 @@ where
         self.set.len()
     }
 
-    fn each(&self, inner: &Inner<K, V>, f: &mut dyn FnMut(&K, &Arc<V>) -> bool) -> bool {
+    fn each<'i>(
+        &self,
+        inner: &'i Inner<K, V>,
+        f: &mut dyn FnMut(&'i K, &'i Arc<V>) -> bool,
+    ) -> bool {
         let m = &inner.index::<UniqueData<K, V, I>>(self.slot).m;
         for i in &self.set {
             if let Some((k, v)) = m.get(i)
@@ -292,6 +320,11 @@ where
 
     fn matches(&self, v: &V) -> bool {
         (self.of)(v).is_some_and(|i| self.set.contains(&i))
+    }
+
+    fn exact(&self, inner: &Inner<K, V>) -> Option<usize> {
+        let m = &inner.index::<UniqueData<K, V, I>>(self.slot).m;
+        Some(self.set.iter().filter(|i| m.contains_key(*i)).count())
     }
 }
 
@@ -411,7 +444,11 @@ where
         n
     }
 
-    fn each(&self, inner: &Inner<K, V>, f: &mut dyn FnMut(&K, &Arc<V>) -> bool) -> bool {
+    fn each<'i>(
+        &self,
+        inner: &'i Inner<K, V>,
+        f: &mut dyn FnMut(&'i K, &'i Arc<V>) -> bool,
+    ) -> bool {
         let m = &inner.index::<ManyData<K, V, I>>(self.slot).m;
         for i in &self.set {
             for (k, v) in m.get(i).into_iter().flatten() {
@@ -425,6 +462,11 @@ where
 
     fn matches(&self, v: &V) -> bool {
         (self.of)(v).is_some_and(|i| self.set.contains(&i))
+    }
+
+    /// The buckets of distinct values are disjoint, so their sizes add up.
+    fn exact(&self, inner: &Inner<K, V>) -> Option<usize> {
+        Some(self.estimate(inner, usize::MAX))
     }
 }
 
@@ -570,7 +612,7 @@ impl<K, V, I: Ord> RangeLane<K, V, I> {
     /// The buckets inside the interval, ascending. An empty or inverted
     /// interval has none (BTreeMap::range would panic on it).
     fn buckets<'a>(
-        &'a self,
+        &self,
         t: &'a BTreeMap<I, Map<K, Arc<V>>>,
     ) -> Box<dyn Iterator<Item = &'a Map<K, Arc<V>>> + 'a> {
         let empty = match (&self.lo, &self.hi) {
@@ -610,7 +652,11 @@ where
         n
     }
 
-    fn each(&self, inner: &Inner<K, V>, f: &mut dyn FnMut(&K, &Arc<V>) -> bool) -> bool {
+    fn each<'i>(
+        &self,
+        inner: &'i Inner<K, V>,
+        f: &mut dyn FnMut(&'i K, &'i Arc<V>) -> bool,
+    ) -> bool {
         let t = &inner.index::<RangeData<K, V, I>>(self.slot).t;
         for b in self.buckets(t) {
             for (k, v) in b {
@@ -624,6 +670,10 @@ where
 
     fn matches(&self, v: &V) -> bool {
         (self.of)(v).is_some_and(|i| self.contains(&i))
+    }
+
+    fn exact(&self, inner: &Inner<K, V>) -> Option<usize> {
+        Some(self.estimate(inner, usize::MAX))
     }
 }
 
