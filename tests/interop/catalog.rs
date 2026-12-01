@@ -17,8 +17,8 @@ fn decode<T: prague::wire::Decode>(name: &str) -> T {
     crate::decode("catalog", name)
 }
 
-fn s(v: &str) -> Option<String> {
-    Some(v.to_owned())
+fn s(v: &str) -> Option<prague::wire::IStr> {
+    Some(v.into())
 }
 
 fn tour() -> Uuid {

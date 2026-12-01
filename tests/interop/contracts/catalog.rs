@@ -468,8 +468,8 @@ impl wire::HeaderValue for SetKind {
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct GenreInfo {
     pub id: i32,
-    pub slug: String,
-    pub name: String,
+    pub slug: wire::IStr,
+    pub name: wire::IStr,
     pub is_archived: bool,
     pub version: i32,
     pub created_at: wire::Timestamp,
@@ -509,7 +509,7 @@ impl Keyed for GenreInfo {
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct SourceInfo {
     pub id: i32,
-    pub name: String,
+    pub name: wire::IStr,
     pub is_archived: bool,
     pub version: i32,
     pub types: SourceTypes,
@@ -550,10 +550,10 @@ impl Keyed for SourceInfo {
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct CountryInfo {
     pub id: i32,
-    pub name: String,
+    pub name: wire::IStr,
     pub is_archived: bool,
     pub version: i32,
-    pub country_code: Option<String>,
+    pub country_code: Option<wire::IStr>,
     pub created_at: wire::Timestamp,
     pub updated_at: wire::Timestamp,
 }
@@ -593,7 +593,7 @@ pub struct TourInfo {
     pub id: wire::Uuid,
     pub genre_id: i32,
     pub country_id: i32,
-    pub name: String,
+    pub name: wire::IStr,
     pub is_archived: bool,
     pub version: i32,
     pub created_at: wire::Timestamp,
@@ -635,12 +635,12 @@ impl Keyed for TourInfo {
 pub struct ActInfo {
     pub id: i64,
     pub genre_id: i32,
-    pub name: String,
-    pub short_name: Option<String>,
-    pub abbreviation: Option<String>,
+    pub name: wire::IStr,
+    pub short_name: Option<wire::IStr>,
+    pub abbreviation: Option<wire::IStr>,
     pub country_id: Option<i32>,
     pub gender: Gender,
-    pub age_group: Option<String>,
+    pub age_group: Option<wire::IStr>,
     pub act_type: ActType,
     pub is_virtual: bool,
     pub is_archived: bool,
@@ -690,12 +690,12 @@ impl Keyed for ActInfo {
 pub struct PerformerInfo {
     pub id: i64,
     pub genre_id: i32,
-    pub name: String,
-    pub short_name: Option<String>,
+    pub name: wire::IStr,
+    pub short_name: Option<wire::IStr>,
     pub country_id: Option<i32>,
     pub gender: Gender,
     pub date_of_birth: Option<wire::Date>,
-    pub role: Option<String>,
+    pub role: Option<wire::IStr>,
     pub is_archived: bool,
     pub version: i32,
     pub created_at: wire::Timestamp,
@@ -740,8 +740,8 @@ impl Keyed for PerformerInfo {
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct VenueInfo {
     pub id: i64,
-    pub name: String,
-    pub city: Option<String>,
+    pub name: wire::IStr,
+    pub city: Option<wire::IStr>,
     pub country_id: Option<i32>,
     pub capacity: Option<i32>,
     pub is_archived: bool,
@@ -786,8 +786,8 @@ impl Keyed for VenueInfo {
 pub struct EditionInfo {
     pub id: wire::Uuid,
     pub tour_id: wire::Uuid,
-    pub name: String,
-    pub year: Option<String>,
+    pub name: wire::IStr,
+    pub year: Option<wire::IStr>,
     pub start_date: Option<wire::Date>,
     pub end_date: Option<wire::Date>,
     pub is_archived: bool,
@@ -887,7 +887,7 @@ impl Keyed for ShowInfo {
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct MappingKey {
     pub source_id: i32,
-    pub provider_id: String,
+    pub provider_id: wire::IStr,
 }
 
 impl Decode for MappingKey {
@@ -913,7 +913,7 @@ pub struct GenreMappingInfo {
     pub key: MappingKey,
     pub genre_id: i32,
     pub version: i32,
-    pub provider_name: Option<String>,
+    pub provider_name: Option<wire::IStr>,
     pub method: MappingMethod,
     pub score: Option<f64>,
     pub created_at: wire::Timestamp,
@@ -956,7 +956,7 @@ pub struct ActMappingInfo {
     pub key: MappingKey,
     pub act_id: i64,
     pub version: i32,
-    pub provider_name: Option<String>,
+    pub provider_name: Option<wire::IStr>,
     pub method: MappingMethod,
     pub score: Option<f64>,
     pub created_at: wire::Timestamp,
@@ -999,7 +999,7 @@ pub struct EditionMappingInfo {
     pub key: MappingKey,
     pub edition_id: wire::Uuid,
     pub version: i32,
-    pub provider_name: Option<String>,
+    pub provider_name: Option<wire::IStr>,
     pub method: MappingMethod,
     pub score: Option<f64>,
     pub created_at: wire::Timestamp,
@@ -1042,7 +1042,7 @@ pub struct ShowMappingInfo {
     pub key: MappingKey,
     pub show_id: i64,
     pub version: i32,
-    pub provider_name: Option<String>,
+    pub provider_name: Option<wire::IStr>,
     pub method: MappingMethod,
     pub score: Option<f64>,
     pub created_at: wire::Timestamp,
@@ -1083,9 +1083,9 @@ impl Keyed for ShowMappingInfo {
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct TierFamilyInfo {
     pub id: i32,
-    pub slug: String,
-    pub name: String,
-    pub description: String,
+    pub slug: wire::IStr,
+    pub name: wire::IStr,
+    pub description: wire::IStr,
     pub is_archived: bool,
     pub version: i32,
     pub created_at: wire::Timestamp,
@@ -1126,7 +1126,7 @@ impl Keyed for TierFamilyInfo {
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct TicketSlot {
     pub role: SlotRole,
-    pub name: Option<String>,
+    pub name: Option<wire::IStr>,
 }
 
 impl Decode for TicketSlot {
@@ -1149,7 +1149,7 @@ impl Decode for TicketSlot {
 
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct AttributeField {
-    pub name: String,
+    pub name: wire::IStr,
     pub kind: AttributeKind,
 }
 
@@ -1175,9 +1175,9 @@ impl Decode for AttributeField {
 pub struct TicketTypeInfo {
     pub id: i64,
     pub genre_id: i32,
-    pub slug: String,
+    pub slug: wire::IStr,
     pub revision: i32,
-    pub name: String,
+    pub name: wire::IStr,
     pub family_id: i32,
     pub offered: SaleWindow,
     pub slots: Vec<TicketSlot>,
@@ -1257,9 +1257,9 @@ impl Decode for SetKey {
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct SetInfo {
     pub key: SetKey,
-    pub slug: String,
-    pub name: String,
-    pub short_name: String,
+    pub slug: wire::IStr,
+    pub name: wire::IStr,
+    pub short_name: wire::IStr,
     pub kind: SetKind,
     pub is_on_stage: bool,
     pub position: i32,
@@ -1307,19 +1307,19 @@ impl Keyed for SetInfo {
 pub struct MappingRequest {
     pub source_id: i32,
     pub kind: MappingKind,
-    pub provider_id: String,
-    pub name: Option<String>,
-    pub genre_provider_id: Option<String>,
-    pub country_provider_id: Option<String>,
-    pub tour_provider_id: Option<String>,
-    pub country_code: Option<String>,
-    pub year: Option<String>,
-    pub city: Option<String>,
+    pub provider_id: wire::IStr,
+    pub name: Option<wire::IStr>,
+    pub genre_provider_id: Option<wire::IStr>,
+    pub country_provider_id: Option<wire::IStr>,
+    pub tour_provider_id: Option<wire::IStr>,
+    pub country_code: Option<wire::IStr>,
+    pub year: Option<wire::IStr>,
+    pub city: Option<wire::IStr>,
     pub capacity: Option<i32>,
-    pub headliner_provider_id: Option<String>,
-    pub opener_provider_id: Option<String>,
-    pub edition_provider_id: Option<String>,
-    pub venue_provider_id: Option<String>,
+    pub headliner_provider_id: Option<wire::IStr>,
+    pub opener_provider_id: Option<wire::IStr>,
+    pub edition_provider_id: Option<wire::IStr>,
+    pub venue_provider_id: Option<wire::IStr>,
     pub start_time_unix_ms: i64,
     pub end_time_unix_ms: i64,
 }

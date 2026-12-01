@@ -424,7 +424,7 @@ pub struct SourceShowInfo {
     pub status: ShowStatus,
     pub headliner_id: i64,
     pub opener_id: i64,
-    pub provider_show_id: String,
+    pub provider_show_id: wire::IStr,
 }
 
 impl Decode for SourceShowInfo {

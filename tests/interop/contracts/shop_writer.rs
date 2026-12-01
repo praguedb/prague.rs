@@ -81,9 +81,9 @@ impl Decode for Dimensions {
 
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct Price {
-    pub currency: String,
+    pub currency: wire::IStr,
     pub amount: wire::Decimal,
-    pub note: Option<String>,
+    pub note: Option<wire::IStr>,
 }
 
 impl Decode for Price {
@@ -108,10 +108,10 @@ impl Decode for Price {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Product {
     pub id: i64,
-    pub name: String,
-    pub brand: Option<String>,
+    pub name: wire::IStr,
+    pub brand: Option<wire::IStr>,
     pub legacy_a: i64,
-    pub legacy_b: Option<String>,
+    pub legacy_b: Option<wire::IStr>,
     pub legacy_c: Vec<i64>,
     pub status: Status,
     pub r#override: Option<Status>,
@@ -120,11 +120,11 @@ pub struct Product {
     pub discount: Option<wire::Decimal>,
     pub size: Option<Dimensions>,
     pub prices: Vec<Price>,
-    pub tags: Vec<String>,
+    pub tags: wire::IList,
     pub published: bool,
-    pub sku: Option<String>,
+    pub sku: Option<wire::IStr>,
     pub history: Vec<Price>,
-    pub region: String,
+    pub region: wire::IStr,
     pub tier: i32,
 }
 
