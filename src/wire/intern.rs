@@ -1,8 +1,8 @@
 //! Shared, read-only strings and lists for decoded values.
 //!
 //! Cached values are never changed, so their strings and lists need no spare
-//! capacity and can be shared: `Arc<str>` and `Arc<[T]>` are 16 bytes and a
-//! clone copies a pointer. An [`Interner`] makes equal values share one
+//! capacity and can be shared: [`IStr`] (an `Arc<str>`) and `Arc<[T]>` are 16
+//! bytes and a clone copies a pointer. An [`Interner`] makes equal values share one
 //! allocation. It is a plain value with an owner, not a global: each cache's
 //! Kafka feed owns one and lends it to the decoder through the [`Reader`], so
 //! a lookup takes no lock and the strings go when the cache does.
@@ -19,8 +19,138 @@ use compact_str::CompactString;
 use super::{Decode, Error, HeaderValue, Reader};
 use crate::cache::Set;
 
-/// A shared, read-only string: what an `[intern]` member decodes to.
-pub type IStr = Arc<str>;
+/// A shared, read-only string: what a generated `string` member decodes to.
+///
+/// An `Arc<str>` in a transparent wrapper: same 16 bytes, same layout, and
+/// every method inlines to the `Arc`'s own, so it costs nothing over the bare
+/// `Arc`. The wrapper exists so it can compare with literals
+/// (`row.name == "EUR"`), which Rust does not let this crate add to `Arc<str>`.
+/// It derefs to `str`, and hashes, compares and orders as one.
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
+pub struct IStr(Arc<str>);
+
+const _: () = assert!(size_of::<IStr>() == size_of::<Arc<str>>());
+
+impl IStr {
+    /// The string, borrowed.
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The shared allocation.
+    #[inline]
+    pub fn as_arc(&self) -> &Arc<str> {
+        &self.0
+    }
+
+    /// Whether two handles share one allocation, as interned equal strings do.
+    #[inline]
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Deref for IStr {
+    type Target = str;
+
+    #[inline]
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for IStr {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Lets a map keyed by `IStr` be queried with a `&str`. `Arc<str>` hashes and
+/// compares as its `str`, so the derived impls agree with this.
+impl Borrow<str> for IStr {
+    #[inline]
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for IStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&*self.0, f)
+    }
+}
+
+impl fmt::Debug for IStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&*self.0, f)
+    }
+}
+
+impl PartialEq<str> for IStr {
+    #[inline]
+    fn eq(&self, other: &str) -> bool {
+        *self.0 == *other
+    }
+}
+
+impl PartialEq<&str> for IStr {
+    #[inline]
+    fn eq(&self, other: &&str) -> bool {
+        *self.0 == **other
+    }
+}
+
+impl PartialEq<String> for IStr {
+    #[inline]
+    fn eq(&self, other: &String) -> bool {
+        *self.0 == **other
+    }
+}
+
+impl PartialEq<IStr> for str {
+    #[inline]
+    fn eq(&self, other: &IStr) -> bool {
+        *self == *other.0
+    }
+}
+
+impl PartialEq<IStr> for &str {
+    #[inline]
+    fn eq(&self, other: &IStr) -> bool {
+        **self == *other.0
+    }
+}
+
+impl From<&str> for IStr {
+    #[inline]
+    fn from(s: &str) -> Self {
+        Self(Arc::from(s))
+    }
+}
+
+impl From<String> for IStr {
+    #[inline]
+    fn from(s: String) -> Self {
+        Self(Arc::from(s))
+    }
+}
+
+impl From<Arc<str>> for IStr {
+    #[inline]
+    fn from(s: Arc<str>) -> Self {
+        Self(s)
+    }
+}
+
+impl From<IStr> for Arc<str> {
+    #[inline]
+    fn from(s: IStr) -> Self {
+        s.0
+    }
+}
 
 /// A shared, read-only list of strings.
 pub type IList = Arc<[IStr]>;
@@ -220,7 +350,7 @@ impl Interner {
     /// The shared copy of `s`.
     pub fn str(&mut self, s: &str) -> IStr {
         if s.len() > MAX_STR {
-            return Arc::from(s);
+            return IStr::from(s);
         }
         let t = self.strs.get(s, |s| Arc::from(s));
         if self.strs.due() {
@@ -228,7 +358,7 @@ impl Interner {
             self.lists.prune();
             self.strs.prune();
         }
-        t
+        IStr(t)
     }
 
     /// The shared copy of a list of strings.
@@ -251,14 +381,22 @@ impl Interner {
 
 /// A MessagePack string; nil is "". Shared through the reader's interner,
 /// when it has one.
-impl Decode for Arc<str> {
+impl Decode for IStr {
     #[inline]
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         let s = if r.try_nil()? { "" } else { r.read_str()? };
         Ok(match r.interner() {
             Some(i) => i.str(s),
-            None => Arc::from(s),
+            None => IStr::from(s),
         })
+    }
+}
+
+/// As [`IStr`], for a hand-written type that holds the bare `Arc`.
+impl Decode for Arc<str> {
+    #[inline]
+    fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
+        IStr::decode(r).map(|s| s.0)
     }
 }
 
@@ -301,11 +439,17 @@ impl Decode for InlineStr {
 }
 
 /// A string header is raw UTF-8.
-impl HeaderValue for Arc<str> {
+impl HeaderValue for IStr {
     fn from_header(b: &[u8]) -> Result<Self, Error> {
         std::str::from_utf8(b)
-            .map(Arc::from)
+            .map(IStr::from)
             .map_err(|e| Error::new(format!("header is not UTF-8: {e}")))
+    }
+}
+
+impl HeaderValue for Arc<str> {
+    fn from_header(b: &[u8]) -> Result<Self, Error> {
+        IStr::from_header(b).map(|s| s.0)
     }
 }
 
@@ -319,20 +463,21 @@ mod tests {
         let mut i = Interner::new();
         let a: IStr = decode_with(&[0xa3, b'E', b'U', b'R'], &mut i).unwrap();
         let b: IStr = decode_with(&[0xa3, b'E', b'U', b'R'], &mut i).unwrap();
-        assert!(Arc::ptr_eq(&a, &b));
-        assert_eq!(&*a, "EUR");
-        // Without one, a string is still an Arc<str>, just not shared.
+        assert!(a.ptr_eq(&b));
+        assert_eq!(a, "EUR");
+        assert_eq!(size_of::<IStr>(), 16);
+        // Without one, a string is still an IStr, just not shared.
         let c: IStr = decode(&[0xa3, b'E', b'U', b'R']).unwrap();
-        assert!(!Arc::ptr_eq(&a, &c));
+        assert!(!a.ptr_eq(&c));
         let nil: IStr = decode(&[0xc0]).unwrap();
-        assert_eq!(&*nil, "");
+        assert_eq!(nil, "");
     }
 
     #[test]
     fn long_strings_are_not_looked_up() {
         let mut i = Interner::new();
         let long = "x".repeat(MAX_STR + 1);
-        assert!(!Arc::ptr_eq(&i.str(&long), &i.str(&long)));
+        assert!(!i.str(&long).ptr_eq(&i.str(&long)));
     }
 
     #[test]
@@ -343,7 +488,7 @@ mod tests {
             drop(i.str(&format!("transient-{n}")));
         }
         assert!(i.counts().0 < 2 * MIN_PRUNE, "holds {}", i.counts().0);
-        assert!(Arc::ptr_eq(&kept, &i.str("kept")));
+        assert!(kept.ptr_eq(&i.str("kept")));
     }
 
     #[test]
