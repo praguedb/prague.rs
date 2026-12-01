@@ -1,6 +1,6 @@
 //! The interning rows, shared by the read and allocs benches.
 
-use prague::wire::{self, Decode, Reader};
+use praguedb::wire::{self, Decode, Reader};
 
 /// A row whose string fields mostly repeat, as reference data does.
 macro_rules! row {

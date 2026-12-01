@@ -4,8 +4,8 @@
 //! every row here also proves the reader skips a map and a list of mixed
 //! MessagePack types it has no member for.
 
-use prague::Keyed;
-use prague::wire::Uuid;
+use praguedb::Keyed;
+use praguedb::wire::Uuid;
 
 use crate::contracts::showfeed::{
     LineSettlement, Quote, QuoteStatus, SaleStage, SaleStatus, SetScore, SettlementCertainty,
@@ -13,7 +13,7 @@ use crate::contracts::showfeed::{
     StageHealth, TicketTypeKey, TierLine,
 };
 
-fn decode<T: prague::wire::Decode>(name: &str) -> T {
+fn decode<T: praguedb::wire::Decode>(name: &str) -> T {
     crate::decode("showfeed", name)
 }
 

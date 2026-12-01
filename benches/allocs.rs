@@ -11,8 +11,8 @@ use std::hint::black_box;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use prague::wire::{self, Decimal, Decode, Reader, Uuid};
-use prague::{Cache, Keyed, join_one};
+use praguedb::wire::{self, Decimal, Decode, Reader, Uuid};
+use praguedb::{Cache, Keyed, join_one};
 
 struct Counting;
 

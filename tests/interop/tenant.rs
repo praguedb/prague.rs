@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 
-use prague::Keyed;
-use prague::wire::{self, Bytes, Reader, Uuid};
+use praguedb::Keyed;
+use praguedb::wire::{self, Bytes, Reader, Uuid};
 
 use crate::contracts::tenant::{
     BrandInfo, BrandStatus, Currency, CurrencyInfo, ExchangeRate, OperatorInfo, OperatorStatus,

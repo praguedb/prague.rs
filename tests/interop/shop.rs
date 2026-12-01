@@ -2,14 +2,14 @@
 //! emission of schemas/shop.prague; contracts::shop is praguec's Rust emission
 //! of the same file.
 
-use prague::Keyed;
+use praguedb::Keyed;
 
 // A decimal keeps the scale it was written with, as .NET's decimal does:
 // MessagePack-CSharp writes 12.34m with scale 4 as "12.3400".
 
 use crate::contracts::shop::{Offer, OfferKey, Product, SlimProduct, Status};
 
-fn decode<T: prague::wire::Decode>(name: &str) -> T {
+fn decode<T: praguedb::wire::Decode>(name: &str) -> T {
     crate::decode("interop", name)
 }
 

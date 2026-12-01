@@ -1,4 +1,9 @@
 //! The generated contracts against fixtures Prague (.NET) wrote.
+
+// Contracts generated before praguec emitted `praguedb::` import `prague::`;
+// this alias is the bridge a consumer can use too (see the README).
+extern crate praguedb as prague;
+
 mod contracts;
 
 mod catalog;
@@ -6,7 +11,7 @@ mod shop;
 mod showfeed;
 mod tenant;
 
-use prague::wire::{self, Decode};
+use praguedb::wire::{self, Decode};
 
 /// The bytes of `testdata/<dir>/<name>`.
 pub fn fixture(dir: &str, name: &str) -> Vec<u8> {

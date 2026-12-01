@@ -10,9 +10,9 @@ use confluent_kafka::common::header::{RecordHeader, RecordHeaders};
 use confluent_kafka::common::{PartitionInfo, TopicPartition};
 use confluent_kafka::consumer::{ConsumerRecord, ConsumerRecordOptionsBuilder, MockConsumer};
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
-use prague::kafka::{Config, Consumer, Options};
-use prague::wire::{self, Decode, Reader};
-use prague::{Cache, Keyed};
+use praguedb::kafka::{Config, Consumer, Options};
+use praguedb::wire::{self, Decode, Reader};
+use praguedb::{Cache, Keyed};
 
 const TOPIC: &str = "Cache.7.Item";
 const N: usize = 100_000;

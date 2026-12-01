@@ -1,0 +1,71 @@
+name: Publish to crates.io
+run-name: Publish ${{ inputs.tag || github.ref_name }}
+
+# The version comes from the tag; Cargo.toml's version is only the bootstrap for release.yml.
+on:
+  push:
+    tags: ["v*"]
+  # Re-publish an existing tag with the current workflow, e.g. after a failed run.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to publish (e.g. v0.1.3)
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write   # OIDC token for crates.io trusted publishing
+    env:
+      # Only for the very first publish: crates.io accepts trusted publishing for a crate that
+      # already exists. Set the secret for that run, then delete it.
+      HAS_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4   # the tag, already tested in release.yml
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Version from tag
+        id: version
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-pre\.[0-9]+)?$ ]]; then
+            echo "Not a release tag: $TAG" >&2
+            exit 1
+          fi
+          echo "VERSION=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      # Stamp the tag's version into the manifest and the lock file; the publish below packs that.
+      - name: Set version
+        run: |
+          set -euo pipefail
+          sed -i "0,/^version = \".*\"/s//version = \"${{ steps.version.outputs.VERSION }}\"/" Cargo.toml
+          cargo update --workspace --offline || cargo update --workspace
+          cargo metadata --no-deps --format-version 1 | jq -e --arg v "${{ steps.version.outputs.VERSION }}" '.packages[0].version == $v'
+
+      # Trusted publishing: exchanges the job's OIDC token for a short-lived crates.io token.
+      # Policy on crates.io (crate praguedb -> Settings -> Trusted Publishing): owner praguedb,
+      # repository prague.rs, workflow publish.yml, environment release.
+      - name: crates.io login (OIDC)
+        id: auth
+        if: env.HAS_TOKEN != 'true'
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --allow-dirty

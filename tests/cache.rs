@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use prague::{
+use praguedb::{
     Cache, Keyed, Lane, ManyIndex, RangeIndex, UniqueIndex, UpdateType, join_many, join_one, or,
 };
 
@@ -94,7 +94,7 @@ fn query_lanes() {
         date,
         code,
     } = fixture();
-    let cases: Vec<(&str, prague::Query<'_, i32, Item>, Vec<i32>)> = vec![
+    let cases: Vec<(&str, praguedb::Query<'_, i32, Item>, Vec<i32>)> = vec![
         ("all", c.query(), vec![1, 2, 3, 4, 5]),
         ("many eq", c.query().with(brand.eq("b")), vec![3, 4]),
         (
@@ -204,10 +204,10 @@ fn pages_and_counts_match_brute_force() {
     // Total, as sort() asks of a paged query: scores tie often, ids break it.
     let by = |a: &Row, b: &Row| b.2.cmp(&a.2).then(a.0.cmp(&b.0));
 
-    type Many = prague::ManyIndex<i32, Row, i32>;
+    type Many = praguedb::ManyIndex<i32, Row, i32>;
     type Range = RangeIndex<i32, Row, i32>;
     type Unique = UniqueIndex<i32, Row, i32>;
-    type Lane = fn(&Many, &Range, &Unique) -> prague::Lane<i32, Row>;
+    type Lane = fn(&Many, &Range, &Unique) -> praguedb::Lane<i32, Row>;
     type Case = (&'static str, Lane, fn(&Row) -> bool);
     let lanes: [Case; 4] = [
         ("many", |g, _, _| g.any_of([1, 3]), |r| r.1 == 1 || r.1 == 3),
@@ -223,7 +223,7 @@ fn pages_and_counts_match_brute_force() {
         ),
         (
             "or",
-            |g, s, _| prague::or([g.eq(2), s.lt(5).into()]),
+            |g, s, _| praguedb::or([g.eq(2), s.lt(5).into()]),
             |r| r.1 == 2 || r.2 < 5,
         ),
     ];
