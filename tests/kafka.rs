@@ -9,9 +9,9 @@ use std::time::Duration;
 use confluent_kafka::common::header::{RecordHeader, RecordHeaders};
 use confluent_kafka::common::{PartitionInfo, TopicPartition};
 use confluent_kafka::consumer::{ConsumerRecord, ConsumerRecordOptionsBuilder, MockConsumer};
-use prague::kafka::{Config, Consumer, HeaderFilter, Options};
-use prague::wire::{self, Decode, Enrichment, Meta, Reader};
-use prague::{Cache, Keyed, UpdateType};
+use praguedb::kafka::{Config, Consumer, HeaderFilter, Options};
+use praguedb::wire::{self, Decode, Enrichment, Meta, Reader};
+use praguedb::{Cache, Keyed, UpdateType};
 
 const TOPIC: &str = "Cache.7.Item";
 

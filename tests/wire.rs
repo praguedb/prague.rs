@@ -1,7 +1,7 @@
 //! The MessagePack reader against every marker family, written by hand from
 //! the spec, so it holds for producers other than the fixtures' one.
 
-use prague::wire::{self, Bytes, Decimal, Kind, Raw, Reader, Uuid};
+use praguedb::wire::{self, Bytes, Decimal, Kind, Raw, Reader, Uuid};
 
 fn int_forms() -> Vec<(Vec<u8>, i64)> {
     vec![

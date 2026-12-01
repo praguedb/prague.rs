@@ -1,11 +1,20 @@
 [package]
-name = "prague"
+name = "praguedb"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 description = "A read-only Rust consumer for Prague caches: typed in-memory caches fed by compacted Kafka topics."
 repository = "https://github.com/praguedb/prague.rs"
-publish = false
+license = "MIT"
+readme = "README.md"
+keywords = ["cache", "kafka", "messagepack", "index", "prague"]
+categories = ["caching", "data-structures", "database", "encoding"]
+# What crates.io gets: the library and its docs, not the tests, benches,
+# fixtures or agent tooling.
+include = ["/src/**/*.rs", "/Cargo.toml", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = ["kafka", "kafka-client-defaults"]

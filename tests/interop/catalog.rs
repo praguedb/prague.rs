@@ -2,8 +2,8 @@
 //! Prague's CacheSerde; contracts::catalog is praguec's Rust emission of
 //! schemas/catalog.prague, which describes the same wire.
 
-use prague::Keyed;
-use prague::wire::{Date, Timestamp, Uuid};
+use praguedb::Keyed;
+use praguedb::wire::{Date, Timestamp, Uuid};
 
 use crate::contracts::catalog::{
     ActInfo, ActMappingInfo, ActType, AttributeField, AttributeKind, CountryInfo, EditionInfo,
@@ -13,11 +13,11 @@ use crate::contracts::catalog::{
     TourInfo, VenueInfo,
 };
 
-fn decode<T: prague::wire::Decode>(name: &str) -> T {
+fn decode<T: praguedb::wire::Decode>(name: &str) -> T {
     crate::decode("catalog", name)
 }
 
-fn s(v: &str) -> Option<prague::wire::IStr> {
+fn s(v: &str) -> Option<praguedb::wire::IStr> {
     Some(v.into())
 }
 

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::thread;
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
-use prague::wire::{self, Decimal, Decode, Reader, Uuid};
-use prague::{Cache, Keyed, join_one};
+use praguedb::wire::{self, Decimal, Decode, Reader, Uuid};
+use praguedb::{Cache, Keyed, join_one};
 
 const N: i64 = 100_000;
 

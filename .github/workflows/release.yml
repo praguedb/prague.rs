@@ -1,0 +1,147 @@
+name: Release
+run-name: Release (bump=${{ inputs.bump }}, prerelease=${{ inputs.prerelease }})
+
+# Cuts a release: tests, then computes the next version from the GitHub releases and creates the
+# tag and the GitHub Release. The tag push (made with RELEASE_TOKEN, a PAT, so it triggers other
+# workflows) starts publish.yml, which publishes that version to crates.io.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump
+        type: choice
+        default: patch
+        options: [patch, minor, major]
+      prerelease:
+        description: Create a prerelease (-pre.N). Uncheck for a stable release.
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: version-tag
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  # HARD GATE: no tag, release or publish unless everything is green.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --all-features --locked
+      - run: cargo test --no-default-features --locked
+      - run: cargo clippy --all-features --all-targets --locked
+      - run: cargo package --locked
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN }}
+
+      - name: Determine version
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          IS_PRERELEASE="${{ inputs.prerelease }}"
+          BUMP="${{ inputs.bump }}"
+
+          # Bootstrap fallback when no GitHub releases exist yet: Cargo.toml's version.
+          FILE_VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          if [[ ! "$FILE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Error: invalid version in Cargo.toml: '$FILE_VERSION'" >&2
+            exit 1
+          fi
+
+          bump_version() {  # $1=M.m.p  $2=kind -> echoes bumped version
+            IFS='.' read -r MA MI PA <<< "$1"
+            case "$2" in
+              major) echo "$((MA + 1)).0.0" ;;
+              minor) echo "${MA}.$((MI + 1)).0" ;;
+              patch) echo "${MA}.${MI}.$((PA + 1))" ;;
+              *) echo "Error: bad bump kind '$2'" >&2; return 1 ;;
+            esac
+          }
+          ver_ge() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" = "$1" ]; }  # $1 >= $2 ?
+
+          REL=$(gh release list --limit 200 --json tagName,isPrerelease,isDraft)
+          LATEST_RELEASE=$(echo "$REL" \
+            | jq -r '.[] | select(.isDraft == false and .isPrerelease == false) | .tagName' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n1 || true)
+          LATEST_PRE=$(echo "$REL" \
+            | jq -r '.[] | select(.isDraft == false and .isPrerelease == true) | .tagName' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+-pre\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n1 || true)
+
+          PRE_BASE=""
+          [[ -n "$LATEST_PRE" ]] && PRE_BASE="${LATEST_PRE%%-pre.*}"
+
+          if [[ "${IS_PRERELEASE,,}" == "true" ]]; then
+            # Continue an in-flight prerelease series while it is ahead of the latest release:
+            # patch continues it, minor/major start a new series bumped from its base.
+            if [[ -n "$PRE_BASE" ]] && { [[ -z "$LATEST_RELEASE" ]] || ! ver_ge "$LATEST_RELEASE" "$PRE_BASE"; }; then
+              if [[ "$BUMP" == "patch" ]]; then
+                BASE="$PRE_BASE"
+              else
+                BASE="$(bump_version "$PRE_BASE" "$BUMP")"
+              fi
+            elif [[ -n "$LATEST_RELEASE" ]]; then
+              BASE="$(bump_version "$LATEST_RELEASE" "$BUMP")"
+            else
+              BASE="$FILE_VERSION"
+            fi
+            PRE_N=$(( $(git tag -l "v${BASE}-pre.*" | wc -l | tr -d ' ') + 1 ))
+            VERSION="${BASE}-pre.${PRE_N}"
+          else
+            if [[ -n "$LATEST_RELEASE" ]]; then
+              BASE="$(bump_version "$LATEST_RELEASE" "$BUMP")"
+            else
+              BASE="$FILE_VERSION"
+            fi
+            # A stable release never lands below an in-flight prerelease series: it promotes it.
+            if [[ -n "$PRE_BASE" ]] && ! ver_ge "$BASE" "$PRE_BASE"; then
+              BASE="$PRE_BASE"
+            fi
+            VERSION="$BASE"
+          fi
+
+          TAG="v${VERSION}"
+          if git rev-parse "$TAG" >/dev/null 2>&1; then
+            echo "Error: tag $TAG already exists" >&2
+            exit 1
+          fi
+          {
+            echo "VERSION=$VERSION"
+            echo "TAG=$TAG"
+            echo "IS_PRERELEASE=${IS_PRERELEASE,,}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Computed version: $VERSION (tag $TAG)"
+
+      - name: Create tag and GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.TAG }}
+          name: ${{ steps.version.outputs.TAG }}
+          prerelease: ${{ steps.version.outputs.IS_PRERELEASE }}
+          generate_release_notes: true
+          target_commitish: ${{ github.sha }}
+          token: ${{ secrets.RELEASE_TOKEN }}   # PAT: the tag push triggers publish.yml
+
+      - name: Summary
+        run: echo "Released **${{ steps.version.outputs.TAG }}**" >> "$GITHUB_STEP_SUMMARY"
