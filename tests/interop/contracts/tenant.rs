@@ -3,8 +3,8 @@
 
 #![allow(clippy::all, dead_code, unreachable_patterns, unused_imports, unused_mut, non_camel_case_types, non_upper_case_globals)]
 
-use prague::wire::{self, Decode, Reader};
-use prague::Keyed;
+use praguedb::wire::{self, Decode, Reader};
+use praguedb::Keyed;
 
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct OperatorInfo {
