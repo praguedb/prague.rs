@@ -483,7 +483,7 @@ async fn the_feed_shares_equal_strings() {
         cache.get(&3).unwrap(),
     );
     assert!(
-        Arc::ptr_eq(&a.name, &b.name),
+        a.name.ptr_eq(&b.name),
         "two records' equal strings share one allocation through the feed's interner"
     );
     assert_eq!((&*a.name, &*us.name), ("eu", "us"));

@@ -63,11 +63,11 @@ fn tenancy() {
     assert_eq!(decode::<Uuid>("operator-acme.key"), acme(), "operator key");
     let o: OperatorInfo = decode("operator-acme.value");
     assert_eq!(o.id, acme(), "operator: {o:?}");
-    assert_eq!(&*o.slug, "acme");
+    assert_eq!(o.slug, "acme");
     assert_eq!(o.legal_entity.as_deref(), Some("Acme Europe AG"));
     assert_eq!(o.status, OperatorStatus::ACTIVE);
     assert_eq!(o.base_currency, Currency::EUR);
-    assert_eq!(&*o.base_currency_code, "EUR");
+    assert_eq!(o.base_currency_code, "EUR");
     assert_eq!(o.created_at_unix_ms, CREATED);
     assert_eq!(o.updated_at_unix_ms, UPDATED);
     assert_eq!(o.cache_key(), acme());
@@ -81,14 +81,14 @@ fn tenancy() {
     let b: BrandInfo = decode("brand-alpha.value");
     assert_eq!(b.id, alpha(), "brand: {b:?}");
     assert_eq!(b.operator_id, acme());
-    assert_eq!(&*b.name, "Alpha Stores");
+    assert_eq!(b.name, "Alpha Stores");
     assert_eq!(b.status, BrandStatus::ACTIVE);
 
     let s: SiteInfo = decode("site-alpha-com.value");
     assert_eq!(s.id, site(), "site: {s:?}");
     assert_eq!(s.brand_id, alpha());
     assert_eq!(s.operator_id, acme());
-    assert_eq!(&*s.domain, "alpha.example");
+    assert_eq!(s.domain, "alpha.example");
     assert_eq!(s.license_id, license());
 
     // Header-only members have no slot: the value leaves them zero.
@@ -244,12 +244,12 @@ fn finance() {
     assert_eq!(decode::<i32>("currency-EUR.key"), 978, "currency key");
     let c: CurrencyInfo = decode("currency-EUR.value");
     assert_eq!(c.number, 978, "currency: {c:?}");
-    assert_eq!(&*c.code, "EUR");
+    assert_eq!(c.code, "EUR");
     assert_eq!(c.minor_unit, 2);
     assert_eq!(c.storage_exponent, 4);
     assert!(c.is_enabled);
     assert!(c.is_pivot);
-    assert_eq!(&*c.provider, "ecb");
+    assert_eq!(c.provider, "ecb");
 
     let r: ExchangeRate = decode("exchange-rate.value");
     assert_eq!(r.pair, 978 << 16 | 840, "rate: {r:?}");
@@ -260,6 +260,6 @@ fn finance() {
     assert_eq!(r.rate_id, 70);
 
     let p: RateProviderStatus = decode("rate-provider.value");
-    assert_eq!(&*p.cache_key(), "ecb", "provider: {p:?}");
+    assert_eq!(p.cache_key(), "ecb", "provider: {p:?}");
     assert_eq!(p.next_update_unix_ms, UPDATED + 3_600_000);
 }

@@ -54,8 +54,8 @@ What a schema becomes:
   the Kafka message key decodes into. Views key by their source table's key type.
 - A `string` is `wire::IStr` (`Arc<str>`) and a `list<string>` is `wire::IList`: the Kafka feed interns
   them, so equal values across a cache share one allocation, as in Prague (.NET). `[intern(false)]`
-  keeps a member as `String` / `Vec<String>`, for values that do not repeat. Compare a field with a
-  literal through `&*`: `&*row.name == "Widget"`.
+  keeps a member as `String` / `Vec<String>`, for values that do not repeat. `IStr` compares with a
+  literal as a `String` does: `row.name == "Widget"`.
 - An enum is an open newtype over `i32` with one constant per arm (`Status::ACTIVE`), so a value a
   newer producer adds, or a flags combination, is kept rather than rejected.
 - A `union X of Kind` is a Rust enum with a variant per arm, decoded from `[kind, payload]`. A kind

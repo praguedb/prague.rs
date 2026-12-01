@@ -18,7 +18,7 @@ fn product_full() {
     assert_eq!(decode::<i64>("product-full.key"), 42);
     let p: Product = decode("product-full.value");
     assert_eq!(p.id, 42);
-    assert_eq!(&*p.name, "Widget");
+    assert_eq!(p.name, "Widget");
     assert_eq!(p.brand.as_deref(), Some("Acme"));
     assert_eq!(p.status, Status::ACTIVE);
     assert_eq!(p.r#override, Some(Status::RETIRED));
@@ -32,11 +32,11 @@ fn product_full() {
     let size = p.size.as_ref().expect("size");
     assert_eq!((size.width, size.height), (1.5, 2.25));
     assert_eq!(p.prices.len(), 2, "prices = {:?}", p.prices);
-    assert_eq!(&*p.prices[0].currency, "EUR");
+    assert_eq!(p.prices[0].currency, "EUR");
     assert_eq!(p.prices[0].amount.to_string(), "19.99");
     assert_eq!(p.prices[1].amount.to_string(), "-0.0001");
     assert_eq!(p.tags.len(), 2, "tags = {:?}", p.tags);
-    assert_eq!(&*p.tags[1], "sale");
+    assert_eq!(p.tags[1], "sale");
     assert_eq!(p.cache_key(), 42);
 }
 
@@ -44,7 +44,7 @@ fn product_full() {
 fn product_sparse_has_no_presence() {
     let p: Product = decode("product-sparse.value");
     assert_eq!(p.id, 7);
-    assert_eq!(&*p.name, "Bare");
+    assert_eq!(p.name, "Bare");
     assert_eq!(p.brand, None);
     assert_eq!(p.r#override, None);
     assert_eq!(p.stock, None);
@@ -74,7 +74,7 @@ fn offer_composite_key() {
 fn view_reads_table_bytes() {
     let s: SlimProduct = decode("product-full.value");
     assert_eq!(s.id, 42);
-    assert_eq!(&*s.name, "Widget");
+    assert_eq!(s.name, "Widget");
     assert_eq!(s.status, Status::ACTIVE);
     assert_eq!(s.cache_key(), 42);
 }
@@ -89,7 +89,7 @@ fn reader_skips_what_the_writer_knows_and_it_does_not() {
     let p: Product = decode("product-writer.value");
     // Before the reserved slots.
     assert_eq!(p.id, 43);
-    assert_eq!(&*p.name, "Gadget");
+    assert_eq!(p.name, "Gadget");
     assert_eq!(p.brand.as_deref(), Some("Acme"));
     // Tag 7 comes straight after the three reserved slots the writer filled.
     assert_eq!(p.status, Status::ACTIVE);
@@ -101,9 +101,9 @@ fn reader_skips_what_the_writer_knows_and_it_does_not() {
     assert_eq!((size.width, size.height), (1.0, 2.0));
     // A list of records with an unknown member.
     assert_eq!(p.prices.len(), 1, "prices = {:?}", p.prices);
-    assert_eq!(&*p.prices[0].currency, "EUR");
+    assert_eq!(p.prices[0].currency, "EUR");
     assert_eq!(p.prices[0].amount.to_string(), "9.99");
     // Tag 15 is the last the reader knows; 16 and 17 follow it.
-    assert_eq!(p.tags.iter().map(|t| &**t).collect::<Vec<_>>(), ["writer"]);
+    assert_eq!(*p.tags, ["writer"]);
     assert!(p.published);
 }
