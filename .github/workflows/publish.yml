@@ -30,7 +30,7 @@ jobs:
       # already exists. Set the secret for that run, then delete it.
       HAS_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
     steps:
-      - uses: actions/checkout@v4   # the tag, already tested in release.yml
+      - uses: actions/checkout@v5   # the tag, already tested in release.yml
         with:
           ref: ${{ inputs.tag || github.ref }}
 
