@@ -169,16 +169,23 @@ operation, counted by a wrapping global allocator).
   one write lock. `after` handlers run once their batch is in the cache, in record order, outside
   the lock.
 - Index buckets hold each key's value, so a lane yields it without a second lookup. A bucket of up
-  to 8 entries is an inline vector.
+  to 8 entries is a vector that holds its first entry inline.
 - A lane whose index knows its size answers `count()` and an unsorted page's total without visiting
   candidates. A sorted page ending within the first 1024 matches is kept in a bounded heap during
   the scan, so a top-20 query holds 20 references, not every match.
-- `wire::IStr` is an interned string: equal values decoded on one thread share one allocation, and
-  a value already seen allocates nothing. Use it for fields with few distinct values (a currency, a
-  region, a status, a tag).
+- Cached values are read-only, so their text is shared. `wire::IStr` is `Arc<str>` and `wire::IList`
+  is `Arc<[IStr]>`: 16 bytes in the row, and copying a row copies pointers. Each cache's Kafka feed
+  owns a `wire::Interner` that makes equal strings and lists share one allocation, so a value
+  already seen allocates nothing. It drops values no row holds any more as it grows, and skips
+  strings over 256 bytes and lists over 32 items. `wire::InlineStr` keeps a string that does not
+  repeat (a name) inside the row when it is 24 bytes or shorter, with no allocation. On 100k rows
+  with five repeating string fields this takes memory from 226 to 96 bytes per row and allocations
+  from 7 to 0.
 
 The library cannot set its consumer's build profile. A service can let the compiler optimize across
-crates, prague's included, in its own `Cargo.toml`:
+crates, prague's included, in its own `Cargo.toml`. Measure it on the service's own workload: in
+prague's benchmarks thin LTO sped up some paths and slowed others, decoding an `i64` key from 1.6
+to 3.2 ns.
 
 ```toml
 [profile.release]

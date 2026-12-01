@@ -1,6 +1,10 @@
 //! Allocations per operation on the read paths, decode and ingest, counted by
 //! a wrapping global allocator. `cargo bench --bench allocs` prints a table;
 //! it times nothing.
+#![allow(
+    unsafe_code,
+    reason = "a counting global allocator cannot be written without it"
+)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
@@ -144,12 +148,17 @@ fn encoded(id: i64) -> Vec<u8> {
 
 #[path = "common/rows.rs"]
 mod rows;
-use rows::{RowIStr, RowString, encoded_row};
+use rows::{RowCompact, RowIStr, RowString, encoded_row};
 
 /// Decodes `n` rows and keeps them: bytes allocated is what they retain.
 fn retained<T: Decode>(name: &str, rows: &[Vec<u8>]) -> Vec<T> {
+    // As a Kafka feed decodes: through one interner, which is counted too.
+    let mut interner = wire::Interner::new();
     let (a0, b0) = (ALLOCS.load(Relaxed), BYTES.load(Relaxed));
-    let kept: Vec<T> = rows.iter().map(|b| wire::decode::<T>(b).unwrap()).collect();
+    let kept: Vec<T> = rows
+        .iter()
+        .map(|b| wire::decode_with::<T>(b, &mut interner).unwrap())
+        .collect();
     let (a, b) = (ALLOCS.load(Relaxed) - a0, BYTES.load(Relaxed) - b0);
     let n = rows.len() as f64;
     println!(
@@ -249,5 +258,6 @@ fn main() {
     let rows: Vec<Vec<u8>> = (0..N).map(encoded_row).collect();
     let a = retained::<RowString>("intern/100k_rows_string", &rows);
     let b = retained::<RowIStr>("intern/100k_rows_istr", &rows);
-    black_box((a, b));
+    let c = retained::<RowCompact>("intern/100k_rows_compact", &rows);
+    black_box((a, b, c));
 }

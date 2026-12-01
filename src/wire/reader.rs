@@ -1,13 +1,14 @@
 //! A MessagePack reader over a byte slice: just what decoding Prague's wire
 //! needs, borrowing strings and binaries from the input.
 
-use super::Error;
+use super::{Error, Interner};
 
 /// Reads MessagePack values one after another from a slice.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
+    interner: Option<&'a mut Interner>,
 }
 
 /// What kind of value comes next, as far as a decoder that dispatches on it
@@ -28,7 +29,28 @@ pub enum Kind {
 impl<'a> Reader<'a> {
     #[inline]
     pub fn new(buf: &'a [u8]) -> Self {
-        Self { buf, pos: 0 }
+        Self {
+            buf,
+            pos: 0,
+            interner: None,
+        }
+    }
+
+    /// A reader whose shared-string decoders ([`crate::wire::IStr`],
+    /// [`crate::wire::IList`]) share equal values through `interner`.
+    #[inline]
+    pub fn with_interner(buf: &'a [u8], interner: &'a mut Interner) -> Self {
+        Self {
+            buf,
+            pos: 0,
+            interner: Some(interner),
+        }
+    }
+
+    /// The interner this reader shares strings through, if any.
+    #[inline]
+    pub fn interner(&mut self) -> Option<&mut Interner> {
+        self.interner.as_deref_mut()
     }
 
     /// The bytes not read yet.
@@ -46,6 +68,36 @@ impl<'a> Reader<'a> {
     #[inline(never)]
     fn eof() -> Error {
         Error::new("unexpected end of input")
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn overflow(v: i128, ty: &'static str) -> Error {
+        Error::new(format!("integer {v} overflows {ty}"))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn negative(v: i64) -> Error {
+        Error::new(format!("integer {v} is negative, and u64 holds none"))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn bad_marker(c: u8) -> Error {
+        Error::new(format!("invalid MessagePack marker {c:#04x}"))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn not_utf8(e: std::str::Utf8Error) -> Error {
+        Error::new(format!("string is not UTF-8: {e}"))
+    }
+
+    /// `a + b`, or the end-of-input error a length that large means.
+    #[inline]
+    fn add(a: usize, b: usize) -> Result<usize, Error> {
+        a.checked_add(b).ok_or_else(Self::eof)
     }
 
     #[inline]
@@ -66,7 +118,7 @@ impl<'a> Reader<'a> {
             0x90..=0x9f | 0xdc | 0xdd => Kind::Array,
             0x80..=0x8f | 0xde | 0xdf => Kind::Map,
             0xc7..=0xc9 | 0xd4..=0xd8 => Kind::Ext,
-            c => return Err(Error::new(format!("invalid MessagePack marker {c:#04x}"))),
+            c => return Err(Self::bad_marker(c)),
         })
     }
 
@@ -131,18 +183,18 @@ impl<'a> Reader<'a> {
     pub fn read_i64(&mut self) -> Result<i64, Error> {
         let c = self.byte()?;
         Ok(match c {
-            0x00..=0x7f => c as i64,
-            0xe0..=0xff => c as i8 as i64,
-            0xcc => self.byte()? as i64,
-            0xcd => u16::from_be_bytes(self.be()?) as i64,
-            0xce => u32::from_be_bytes(self.be()?) as i64,
+            0x00..=0x7f => i64::from(c),
+            0xe0..=0xff => i64::from(c as i8),
+            0xcc => i64::from(self.byte()?),
+            0xcd => i64::from(u16::from_be_bytes(self.be()?)),
+            0xce => i64::from(u32::from_be_bytes(self.be()?)),
             0xcf => {
                 let v = u64::from_be_bytes(self.be()?);
-                i64::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows i64")))?
+                i64::try_from(v).map_err(|_| Self::overflow(v.into(), "i64"))?
             }
-            0xd0 => self.byte()? as i8 as i64,
-            0xd1 => i16::from_be_bytes(self.be()?) as i64,
-            0xd2 => i32::from_be_bytes(self.be()?) as i64,
+            0xd0 => i64::from(self.byte()? as i8),
+            0xd1 => i64::from(i16::from_be_bytes(self.be()?)),
+            0xd2 => i64::from(i32::from_be_bytes(self.be()?)),
             0xd3 => i64::from_be_bytes(self.be()?),
             c => return Err(Error::unexpected("an integer", c)),
         })
@@ -152,20 +204,20 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn read_i32(&mut self) -> Result<i32, Error> {
         let v = self.read_i64()?;
-        i32::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows i32")))
+        i32::try_from(v).map_err(|_| Self::overflow(v.into(), "i32"))
     }
 
     /// Any MessagePack integer that fits an i16 or an i8.
     #[inline]
     pub fn read_i16(&mut self) -> Result<i16, Error> {
         let v = self.read_i64()?;
-        i16::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows i16")))
+        i16::try_from(v).map_err(|_| Self::overflow(v.into(), "i16"))
     }
 
     #[inline]
     pub fn read_i8(&mut self) -> Result<i8, Error> {
         let v = self.read_i64()?;
-        i8::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows i8")))
+        i8::try_from(v).map_err(|_| Self::overflow(v.into(), "i8"))
     }
 
     /// Any MessagePack integer, however wide: the one reader a `uint64`
@@ -175,22 +227,20 @@ impl<'a> Reader<'a> {
     pub fn read_u64(&mut self) -> Result<u64, Error> {
         let c = self.byte()?;
         Ok(match c {
-            0x00..=0x7f => c as u64,
-            0xcc => self.byte()? as u64,
-            0xcd => u16::from_be_bytes(self.be()?) as u64,
-            0xce => u32::from_be_bytes(self.be()?) as u64,
+            0x00..=0x7f => u64::from(c),
+            0xcc => u64::from(self.byte()?),
+            0xcd => u64::from(u16::from_be_bytes(self.be()?)),
+            0xce => u64::from(u32::from_be_bytes(self.be()?)),
             0xcf => u64::from_be_bytes(self.be()?),
             0xd0..=0xd3 | 0xe0..=0xff => {
                 let v = match c {
-                    0xe0..=0xff => c as i8 as i64,
-                    0xd0 => self.byte()? as i8 as i64,
-                    0xd1 => i16::from_be_bytes(self.be()?) as i64,
-                    0xd2 => i32::from_be_bytes(self.be()?) as i64,
+                    0xe0..=0xff => i64::from(c as i8),
+                    0xd0 => i64::from(self.byte()? as i8),
+                    0xd1 => i64::from(i16::from_be_bytes(self.be()?)),
+                    0xd2 => i64::from(i32::from_be_bytes(self.be()?)),
                     _ => i64::from_be_bytes(self.be()?),
                 };
-                u64::try_from(v).map_err(|_| {
-                    Error::new(format!("integer {v} is negative, and u64 holds none"))
-                })?
+                u64::try_from(v).map_err(|_| Self::negative(v))?
             }
             c => return Err(Error::unexpected("an integer", c)),
         })
@@ -200,19 +250,19 @@ impl<'a> Reader<'a> {
     #[inline]
     pub fn read_u32(&mut self) -> Result<u32, Error> {
         let v = self.read_u64()?;
-        u32::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows u32")))
+        u32::try_from(v).map_err(|_| Self::overflow(v.into(), "u32"))
     }
 
     #[inline]
     pub fn read_u16(&mut self) -> Result<u16, Error> {
         let v = self.read_u64()?;
-        u16::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows u16")))
+        u16::try_from(v).map_err(|_| Self::overflow(v.into(), "u16"))
     }
 
     #[inline]
     pub fn read_u8(&mut self) -> Result<u8, Error> {
         let v = self.read_u64()?;
-        u8::try_from(v).map_err(|_| Error::new(format!("integer {v} overflows u8")))
+        u8::try_from(v).map_err(|_| Self::overflow(v.into(), "u8"))
     }
 
     /// A float32, a float64, or an integer.
@@ -221,7 +271,7 @@ impl<'a> Reader<'a> {
         match self.peek()? {
             0xca => {
                 self.pos += 1;
-                Ok(f32::from_be_bytes(self.be()?) as f64)
+                Ok(f64::from(f32::from_be_bytes(self.be()?)))
             }
             0xcb => {
                 self.pos += 1;
@@ -241,8 +291,7 @@ impl<'a> Reader<'a> {
             0xdb => self.len32()?,
             c => return Err(Error::unexpected("a string", c)),
         };
-        std::str::from_utf8(self.take(n)?)
-            .map_err(|e| Error::new(format!("string is not UTF-8: {e}")))
+        std::str::from_utf8(self.take(n)?).map_err(Self::not_utf8)
     }
 
     #[inline]
@@ -321,34 +370,36 @@ impl<'a> Reader<'a> {
                 0xd6 => 5,
                 0xd7 => 9,
                 0xd8 => 17,
+                // Checked: on a 32-bit target a hostile length overflows.
                 0xc7 => self.len8()? + 1,
                 0xc8 => self.len16()? + 1,
-                0xc9 => self.len32()? + 1,
+                0xc9 => Self::add(self.len32()?, 1)?,
                 0x90..=0x9f => {
-                    pending += (c & 0x0f) as usize;
+                    pending = Self::add(pending, (c & 0x0f) as usize)?;
                     0
                 }
                 0xdc => {
-                    pending += self.len16()?;
+                    pending = Self::add(pending, self.len16()?)?;
                     0
                 }
                 0xdd => {
-                    pending += self.len32()?;
+                    pending = Self::add(pending, self.len32()?)?;
                     0
                 }
                 0x80..=0x8f => {
-                    pending += 2 * (c & 0x0f) as usize;
+                    pending = Self::add(pending, 2 * (c & 0x0f) as usize)?;
                     0
                 }
                 0xde => {
-                    pending += 2 * self.len16()?;
+                    pending = Self::add(pending, 2 * self.len16()?)?;
                     0
                 }
                 0xdf => {
-                    pending += 2 * self.len32()?;
+                    let n = self.len32()?.checked_mul(2).ok_or_else(Self::eof)?;
+                    pending = Self::add(pending, n)?;
                     0
                 }
-                c => return Err(Error::new(format!("invalid MessagePack marker {c:#04x}"))),
+                c => return Err(Self::bad_marker(c)),
             };
             self.take(skip)?;
         }

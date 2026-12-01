@@ -25,6 +25,10 @@ pub struct Many<L, R> {
 /// The right cache is read under one lock for the whole batch, but not under
 /// the lock that produced the rows: two caches fed by two topics are never a
 /// transaction, as in Prague (.NET).
+///
+/// `fk`, and `rows` when it is a lazy iterator, run under `right`'s lock:
+/// they must not touch `right` at all, to read or to write, or they can
+/// deadlock once a writer waits.
 pub fn join_one<L, RK, R>(
     rows: impl IntoIterator<Item = L>,
     right: &Cache<RK, R>,
@@ -52,6 +56,9 @@ where
 /// Pairs each row with the right values whose indexed foreign key equals
 /// `key(row)`: the one-to-many direction, driven by a Many index on the
 /// referring cache. Pass `inner` to drop rows with no match.
+///
+/// `key`, and `rows` when it is a lazy iterator, run under the indexed
+/// cache's lock: they must not touch that cache at all, to read or to write.
 pub fn join_many<L, RK, R, I>(
     rows: impl IntoIterator<Item = L>,
     by: &ManyIndex<RK, R, I>,

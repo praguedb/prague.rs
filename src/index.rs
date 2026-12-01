@@ -1,8 +1,13 @@
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::hash::Hash;
-use std::ops::Bound;
+use std::marker::PhantomData;
+use std::ops::{Bound, RangeBounds};
 use std::sync::Arc;
+
+use foldhash::fast::RandomState;
+use smallvec::SmallVec;
 
 use crate::cache::{Cache, IndexData, Inner, Map, Set};
 
@@ -10,10 +15,20 @@ type Of<V, I> = Arc<dyn Fn(&V) -> Option<I> + Send + Sync>;
 
 /// Narrows a query's candidates. Lanes come from an index (`eq`, `any_of`,
 /// `gte`, …) and AND together in a query; [`or`] unions them.
+#[must_use = "a lane does nothing until a query takes it"]
 pub struct Lane<K, V> {
-    /// The cache the lane reads, by address: a lane only plans a query on it.
-    pub(crate) cache: usize,
+    /// The id of the cache the lane reads: a lane only plans a query on it.
+    /// None for a lane that matches nothing (`or([])`), which fits any cache.
+    pub(crate) cache: Option<u64>,
     pub(crate) imp: Box<dyn LaneImpl<K, V>>,
+}
+
+impl<K, V> fmt::Debug for Lane<K, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Lane")
+            .field("cache", &self.cache)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The lane operations, all run under the owning cache's read lock.
@@ -35,20 +50,21 @@ pub(crate) trait LaneImpl<K, V>: Send + Sync {
     }
 }
 
-fn cache_id<K, V>(c: &Arc<Cache<K, V>>) -> usize {
-    Arc::as_ptr(c) as *const () as usize
-}
-
-/// The union of lanes over one cache.
+/// The union of lanes over one cache. `or([])` is a lane that matches
+/// nothing, and any cache's query takes it.
+///
+/// # Panics
+///
+/// When the lanes come from indexes on different caches.
 pub fn or<K, V>(lanes: impl IntoIterator<Item = Lane<K, V>>) -> Lane<K, V>
 where
     K: Eq + Hash + Clone + Send + Sync + 'static,
     V: Send + Sync + 'static,
 {
     let lanes: Vec<Lane<K, V>> = lanes.into_iter().collect();
-    let cache = lanes.first().map_or(0, |l| l.cache);
+    let cache = lanes.iter().find_map(|l| l.cache);
     assert!(
-        lanes.iter().all(|l| l.cache == cache),
+        lanes.iter().all(|l| l.cache.is_none() || l.cache == cache),
         "prague: or() of lanes over different caches"
     );
     Lane {
@@ -83,14 +99,12 @@ where
         if let [one] = self.0.as_slice() {
             return one.each(inner, f);
         }
-        let mut seen = Set::default();
+        // The keys live as long as the lock: dedup by reference, no clones.
+        let mut seen: Set<&'i K> =
+            Set::with_capacity_and_hasher(self.estimate(inner, usize::MAX), RandomState::default());
         for l in &self.0 {
             let done = l.each(inner, &mut |k, v| {
-                if seen.insert(k.clone()) {
-                    f(k, v)
-                } else {
-                    true
-                }
+                if seen.insert(k) { f(k, v) } else { true }
             });
             if !done {
                 return false;
@@ -144,13 +158,14 @@ impl<I: Eq + Hash> Values<I> {
         }
     }
 
+    /// Calls `f` on every value until it returns false; reports whether it
+    /// ran to the end.
     #[inline]
-    fn iter(&self) -> impl Iterator<Item = &I> {
-        let (one, set) = match self {
-            Values::One(a) => (Some(a), None),
-            Values::Set(s) => (None, Some(s.iter())),
-        };
-        one.into_iter().chain(set.into_iter().flatten())
+    fn all(&self, mut f: impl FnMut(&I) -> bool) -> bool {
+        match self {
+            Values::One(a) => f(a),
+            Values::Set(s) => s.iter().all(f),
+        }
     }
 }
 
@@ -158,18 +173,22 @@ impl<I: Eq + Hash> Values<I> {
 
 /// The keys (and values) sharing one indexed value. Most buckets of a range
 /// index on a near-unique field hold one or two entries, so a small bucket is
-/// a vector, scanned linearly, and only a large one pays for a hash map.
+/// a vector, scanned linearly, that holds one entry inline, and only a large
+/// one pays for a hash map.
 pub(crate) enum Bucket<K, V> {
-    Few(Vec<(K, Arc<V>)>),
+    Few(SmallVec<[(K, Arc<V>); 1]>),
     Many(Map<K, Arc<V>>),
 }
+
+// One inline entry costs no more than the map variant already does.
+const _: () = assert!(size_of::<Bucket<u64, ()>>() <= 40);
 
 /// Past this many entries a bucket becomes a map.
 const FEW: usize = 8;
 
 impl<K, V> Default for Bucket<K, V> {
     fn default() -> Self {
-        Bucket::Few(Vec::new())
+        Bucket::Few(SmallVec::new())
     }
 }
 
@@ -191,6 +210,22 @@ impl<K: Eq + Hash, V> Bucket<K, V> {
             Bucket::Many(m) => {
                 m.insert(k, v);
             }
+        }
+    }
+
+    /// Sets the value `k` holds, when `k` is in the bucket; reports whether
+    /// it was. Unlike [`insert`](Self::insert), it needs no owned key.
+    fn replace(&mut self, k: &K, v: &Arc<V>) -> bool {
+        let slot = match self {
+            Bucket::Few(es) => es.iter_mut().find(|e| e.0 == *k).map(|e| &mut e.1),
+            Bucket::Many(m) => m.get_mut(k),
+        };
+        match slot {
+            Some(s) => {
+                s.clone_from(v);
+                true
+            }
+            None => false,
         }
     }
 
@@ -274,6 +309,7 @@ where
         // Same indexed value: the latest write owns it, as add() would make it.
         if let Some(i) = inew {
             match self.m.get_mut(&i) {
+                Some(e) if e.0 == *k => e.1.clone_from(new),
                 Some(e) => *e = (k.clone(), new.clone()),
                 None => {
                     self.m.insert(i, (k.clone(), new.clone()));
@@ -295,12 +331,37 @@ pub struct UniqueIndex<K, V, I> {
     of: Of<V, I>,
 }
 
+impl<K, V, I> Clone for UniqueIndex<K, V, I> {
+    fn clone(&self) -> Self {
+        Self {
+            c: self.c.clone(),
+            slot: self.slot,
+            of: self.of.clone(),
+        }
+    }
+}
+
+impl<K, V, I> fmt::Debug for UniqueIndex<K, V, I> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UniqueIndex")
+            .field("cache", &self.c)
+            .field("slot", &self.slot)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<K, V> Cache<K, V>
 where
     K: Eq + Hash + Clone + Send + Sync + 'static,
     V: Send + Sync + 'static,
 {
     /// Indexes `of(v)`, which must be unique across the cache.
+    ///
+    /// `of` runs under the cache's lock, on every write and on query
+    /// candidates: it must not touch this cache at all, to read or to write,
+    /// and it must not panic. A panic in a write undoes the write in every
+    /// index and resumes in the writer, so the cache never holds half of it;
+    /// on the Kafka feed it stops the consumer.
     pub fn add_unique<I>(
         self: &Arc<Self>,
         of: impl Fn(&V) -> I + Send + Sync + 'static,
@@ -312,6 +373,7 @@ where
     }
 
     /// Indexes `of(v)` when it is `Some`; values without one are not indexed.
+    /// `of` must not touch this cache, nor panic, as in [`add_unique`](Self::add_unique).
     pub fn add_unique_opt<I>(
         self: &Arc<Self>,
         of: impl Fn(&V) -> Option<I> + Send + Sync + 'static,
@@ -331,7 +393,8 @@ where
         }
     }
 
-    /// Indexes `of(v)`; many keys may share a value.
+    /// Indexes `of(v)`; many keys may share a value. `of` must not touch
+    /// this cache, nor panic, as in [`add_unique`](Self::add_unique).
     pub fn add_many<I>(
         self: &Arc<Self>,
         of: impl Fn(&V) -> I + Send + Sync + 'static,
@@ -342,7 +405,8 @@ where
         self.add_many_opt(move |v| Some(of(v)))
     }
 
-    /// Indexes `of(v)` when it is `Some`.
+    /// Indexes `of(v)` when it is `Some`. `of` must not touch this cache,
+    /// nor panic, as in [`add_unique`](Self::add_unique).
     pub fn add_many_opt<I>(
         self: &Arc<Self>,
         of: impl Fn(&V) -> Option<I> + Send + Sync + 'static,
@@ -362,7 +426,8 @@ where
         }
     }
 
-    /// Indexes `of(v)` in order, for range lanes and min/max.
+    /// Indexes `of(v)` in order, for range lanes and min/max. `of` must not
+    /// touch this cache, nor panic, as in [`add_unique`](Self::add_unique).
     pub fn add_range<I>(
         self: &Arc<Self>,
         of: impl Fn(&V) -> I + Send + Sync + 'static,
@@ -373,7 +438,8 @@ where
         self.add_range_opt(move |v| Some(of(v)))
     }
 
-    /// Indexes `of(v)` in order when it is `Some`.
+    /// Indexes `of(v)` in order when it is `Some`. `of` must not touch this
+    /// cache, nor panic, as in [`add_unique`](Self::add_unique).
     pub fn add_range_opt<I>(
         self: &Arc<Self>,
         of: impl Fn(&V) -> Option<I> + Send + Sync + 'static,
@@ -416,12 +482,12 @@ where
     pub fn any_of(&self, is: impl IntoIterator<Item = I>) -> Lane<K, V> {
         let set = Values::of(is);
         Lane {
-            cache: cache_id(&self.c),
+            cache: Some(self.c.id()),
             imp: Box::new(UniqueLane::<K, V, I> {
                 slot: self.slot,
                 of: self.of.clone(),
                 set,
-                k: Default::default(),
+                k: PhantomData,
             }),
         }
     }
@@ -431,7 +497,7 @@ struct UniqueLane<K, V, I> {
     slot: usize,
     of: Of<V, I>,
     set: Values<I>,
-    k: std::marker::PhantomData<fn() -> K>,
+    k: PhantomData<fn() -> K>,
 }
 
 impl<K, V, I> LaneImpl<K, V> for UniqueLane<K, V, I>
@@ -450,14 +516,7 @@ where
         f: &mut dyn FnMut(&'i K, &'i Arc<V>) -> bool,
     ) -> bool {
         let m = &inner.index::<UniqueData<K, V, I>>(self.slot).m;
-        for i in self.set.iter() {
-            if let Some((k, v)) = m.get(i)
-                && !f(k, v)
-            {
-                return false;
-            }
-        }
-        true
+        self.set.all(|i| m.get(i).is_none_or(|(k, v)| f(k, v)))
     }
 
     fn matches(&self, v: &V) -> bool {
@@ -466,7 +525,12 @@ where
 
     fn exact(&self, inner: &Inner<K, V>) -> Option<usize> {
         let m = &inner.index::<UniqueData<K, V, I>>(self.slot).m;
-        Some(self.set.iter().filter(|i| m.contains_key(*i)).count())
+        let mut n = 0;
+        self.set.all(|i| {
+            n += usize::from(m.contains_key(i));
+            true
+        });
+        Some(n)
     }
 }
 
@@ -507,8 +571,16 @@ where
             self.remove(k, old);
             return self.add(k, new);
         }
+        // Same indexed value: the key is most likely in its bucket already.
         if let Some(i) = inew {
-            self.m.entry(i).or_default().insert(k.clone(), new.clone());
+            match self.m.get_mut(&i) {
+                Some(b) => {
+                    if !b.replace(k, new) {
+                        b.insert(k.clone(), new.clone());
+                    }
+                }
+                None => self.m.entry(i).or_default().insert(k.clone(), new.clone()),
+            }
         }
     }
 
@@ -522,6 +594,25 @@ pub struct ManyIndex<K, V, I> {
     pub(crate) c: Arc<Cache<K, V>>,
     slot: usize,
     of: Of<V, I>,
+}
+
+impl<K, V, I> Clone for ManyIndex<K, V, I> {
+    fn clone(&self) -> Self {
+        Self {
+            c: self.c.clone(),
+            slot: self.slot,
+            of: self.of.clone(),
+        }
+    }
+}
+
+impl<K, V, I> fmt::Debug for ManyIndex<K, V, I> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ManyIndex")
+            .field("cache", &self.c)
+            .field("slot", &self.slot)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<K, V, I> ManyIndex<K, V, I>
@@ -561,12 +652,12 @@ where
     pub fn any_of(&self, is: impl IntoIterator<Item = I>) -> Lane<K, V> {
         let set = Values::of(is);
         Lane {
-            cache: cache_id(&self.c),
+            cache: Some(self.c.id()),
             imp: Box::new(ManyLane::<K, V, I> {
                 slot: self.slot,
                 of: self.of.clone(),
                 set,
-                k: Default::default(),
+                k: PhantomData,
             }),
         }
     }
@@ -576,7 +667,7 @@ struct ManyLane<K, V, I> {
     slot: usize,
     of: Of<V, I>,
     set: Values<I>,
-    k: std::marker::PhantomData<fn() -> K>,
+    k: PhantomData<fn() -> K>,
 }
 
 impl<K, V, I> LaneImpl<K, V> for ManyLane<K, V, I>
@@ -588,12 +679,10 @@ where
     fn estimate(&self, inner: &Inner<K, V>, limit: usize) -> usize {
         let m = &inner.index::<ManyData<K, V, I>>(self.slot).m;
         let mut n = 0;
-        for i in self.set.iter() {
+        self.set.all(|i| {
             n += m.get(i).map_or(0, Bucket::len);
-            if n > limit {
-                break;
-            }
-        }
+            n <= limit
+        });
         n
     }
 
@@ -603,14 +692,7 @@ where
         f: &mut dyn FnMut(&'i K, &'i Arc<V>) -> bool,
     ) -> bool {
         let m = &inner.index::<ManyData<K, V, I>>(self.slot).m;
-        for i in self.set.iter() {
-            if let Some(b) = m.get(i)
-                && !b.each(f)
-            {
-                return false;
-            }
-        }
-        true
+        self.set.all(|i| m.get(i).is_none_or(|b| b.each(f)))
     }
 
     fn matches(&self, v: &V) -> bool {
@@ -662,7 +744,11 @@ where
         }
         if let Some(i) = inew {
             match self.t.get_mut(&i) {
-                Some(b) => b.insert(k.clone(), new.clone()),
+                Some(b) => {
+                    if !b.replace(k, new) {
+                        b.insert(k.clone(), new.clone());
+                    }
+                }
                 None => self.t.entry(i).or_default().insert(k.clone(), new.clone()),
             }
         }
@@ -680,6 +766,25 @@ pub struct RangeIndex<K, V, I> {
     of: Of<V, I>,
 }
 
+impl<K, V, I> Clone for RangeIndex<K, V, I> {
+    fn clone(&self) -> Self {
+        Self {
+            c: self.c.clone(),
+            slot: self.slot,
+            of: self.of.clone(),
+        }
+    }
+}
+
+impl<K, V, I> fmt::Debug for RangeIndex<K, V, I> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RangeIndex")
+            .field("cache", &self.c)
+            .field("slot", &self.slot)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<K, V, I> RangeIndex<K, V, I>
 where
     K: Eq + Hash + Clone + Send + Sync + 'static,
@@ -688,34 +793,26 @@ where
 {
     /// The smallest indexed value.
     pub fn min(&self) -> Option<I> {
-        self.c
-            .read()
-            .index::<RangeData<K, V, I>>(self.slot)
-            .t
-            .keys()
-            .next()
-            .cloned()
+        let inner = self.c.read();
+        let t = &inner.index::<RangeData<K, V, I>>(self.slot).t;
+        t.first_key_value().map(|(i, _)| i.clone())
     }
 
     /// The largest indexed value.
     pub fn max(&self) -> Option<I> {
-        self.c
-            .read()
-            .index::<RangeData<K, V, I>>(self.slot)
-            .t
-            .keys()
-            .next_back()
-            .cloned()
+        let inner = self.c.read();
+        let t = &inner.index::<RangeData<K, V, I>>(self.slot).t;
+        t.last_key_value().map(|(i, _)| i.clone())
     }
 
     fn lane(&self) -> RangeLane<K, V, I> {
         RangeLane {
-            cache: cache_id(&self.c),
+            cache: self.c.id(),
             slot: self.slot,
             of: self.of.clone(),
             lo: Bound::Unbounded,
             hi: Bound::Unbounded,
-            k: Default::default(),
+            k: PhantomData,
         }
     }
 
@@ -735,13 +832,24 @@ where
 
 /// A bounded interval over a [`RangeIndex`]; chain the other side:
 /// `ix.gte(a).lt(b)` is `[a, b)`. A query takes it as a lane.
+#[must_use = "a lane does nothing until a query takes it"]
 pub struct RangeLane<K, V, I> {
-    cache: usize,
+    cache: u64,
     slot: usize,
     of: Of<V, I>,
     lo: Bound<I>,
     hi: Bound<I>,
-    k: std::marker::PhantomData<fn() -> K>,
+    k: PhantomData<fn() -> K>,
+}
+
+impl<K, V, I: fmt::Debug> fmt::Debug for RangeLane<K, V, I> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RangeLane")
+            .field("cache", &self.cache)
+            .field("lo", &self.lo)
+            .field("hi", &self.hi)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<K, V, I: Ord> RangeLane<K, V, I> {
@@ -763,26 +871,13 @@ impl<K, V, I: Ord> RangeLane<K, V, I> {
     }
 
     fn contains(&self, i: &I) -> bool {
-        let lo = match &self.lo {
-            Bound::Included(b) => i >= b,
-            Bound::Excluded(b) => i > b,
-            Bound::Unbounded => true,
-        };
-        let hi = match &self.hi {
-            Bound::Included(b) => i <= b,
-            Bound::Excluded(b) => i < b,
-            Bound::Unbounded => true,
-        };
-        lo && hi
+        (self.lo.as_ref(), self.hi.as_ref()).contains(i)
     }
 
-    /// The buckets inside the interval, ascending. An empty or inverted
-    /// interval has none (BTreeMap::range would panic on it).
-    fn buckets<'a>(
-        &self,
-        t: &'a BTreeMap<I, Bucket<K, V>>,
-    ) -> Box<dyn Iterator<Item = &'a Bucket<K, V>> + 'a> {
-        let empty = match (&self.lo, &self.hi) {
+    /// Whether the interval holds nothing: inverted, or one point with an
+    /// open side.
+    fn is_empty_interval(&self) -> bool {
+        match (&self.lo, &self.hi) {
             (Bound::Included(a) | Bound::Excluded(a), Bound::Included(b) | Bound::Excluded(b)) => {
                 a > b
                     || (a == b
@@ -790,14 +885,20 @@ impl<K, V, I: Ord> RangeLane<K, V, I> {
                             && matches!(self.hi, Bound::Included(_))))
             }
             _ => false,
-        };
-        if empty {
-            return Box::new(std::iter::empty());
         }
-        Box::new(
-            t.range((self.lo.as_ref(), self.hi.as_ref()))
-                .map(|(_, b)| b),
-        )
+    }
+
+    /// The buckets inside the interval, ascending. An empty or inverted
+    /// interval has none (BTreeMap::range would panic on it).
+    fn buckets<'a>(
+        &self,
+        t: &'a BTreeMap<I, Bucket<K, V>>,
+    ) -> impl Iterator<Item = &'a Bucket<K, V>> + use<'a, K, V, I> {
+        (!self.is_empty_interval())
+            .then(|| t.range((self.lo.as_ref(), self.hi.as_ref())))
+            .into_iter()
+            .flatten()
+            .map(|(_, b)| b)
     }
 }
 
@@ -850,7 +951,7 @@ where
 {
     fn from(l: RangeLane<K, V, I>) -> Self {
         Lane {
-            cache: l.cache,
+            cache: Some(l.cache),
             imp: Box::new(l),
         }
     }

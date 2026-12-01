@@ -15,6 +15,8 @@
 //! schema to Rust (`praguec generate --lang rust`), and the generated types
 //! implement [`wire::Decode`] and [`Keyed`].
 
+#![forbid(unsafe_code)]
+
 mod cache;
 mod index;
 mod join;
@@ -30,3 +32,18 @@ pub use index::{Lane, ManyIndex, RangeIndex, RangeLane, UniqueIndex, or};
 pub use join::{Many, One, join_many, join_one};
 pub use query::{Query, Results};
 pub use topic::resolve_topic;
+
+// The types a service shares across threads keep their auto traits: a change
+// that loses one fails the build here, not in a caller.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<wire::Reader<'static>>();
+    send_sync::<wire::Interner>();
+    send_sync::<Cache<i64, i64>>();
+};
+
+#[cfg(feature = "kafka")]
+const _: () = {
+    const fn send<T: Send>() {}
+    send::<kafka::Consumer>();
+};

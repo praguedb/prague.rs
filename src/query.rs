@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -47,6 +48,7 @@ type Order<V> = Box<dyn Fn(&V, &V) -> Ordering>;
 
 /// A one-shot read: index lanes AND together, `filter` keeps what survives,
 /// `sort` orders, `page` slices. Build it with [`Cache::query`].
+#[must_use = "a query does nothing until executed"]
 pub struct Query<'c, K, V> {
     c: &'c Cache<K, V>,
     /// Inline up to two: most queries have one or two lanes.
@@ -81,7 +83,20 @@ where
     }
 }
 
-impl<'c, K, V> Query<'c, K, V>
+impl<K, V> fmt::Debug for Query<'_, K, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Query")
+            .field("cache", self.c)
+            .field("lanes", &self.lanes.len())
+            .field("filters", &self.filters.len())
+            .field("sorted", &self.order.is_some())
+            .field("skip", &self.skip)
+            .field("take", &self.take)
+            .finish()
+    }
+}
+
+impl<K, V> Query<'_, K, V>
 where
     K: Eq + Hash + Clone + Send + Sync + 'static,
     V: Send + Sync + 'static,
@@ -90,24 +105,28 @@ where
     ///
     /// # Panics
     ///
-    /// When the lane comes from an index on another cache.
+    /// When the lane comes from an index on another cache, including one
+    /// already dropped.
     pub fn with(mut self, lane: impl Into<Lane<K, V>>) -> Self {
         let lane = lane.into();
-        assert_eq!(
-            lane.cache, self.c as *const _ as *const () as usize,
+        assert!(
+            lane.cache.is_none_or(|c| c == self.c.id()),
             "prague: a lane from another cache's index"
         );
         self.lanes.push(lane);
         self
     }
 
-    /// Adds a residual filter, run on candidates after the lanes.
+    /// Adds a residual filter, run on candidates after the lanes. `f` runs
+    /// under the cache's lock: it must not touch this cache at all, to read or
+    /// to write, or it can deadlock once a writer waits.
     pub fn filter(mut self, f: impl Fn(&V) -> bool + 'static) -> Self {
         self.filters.push(Box::new(f));
         self
     }
 
     /// Orders the result, stably. Make `cmp` total if pages must be stable.
+    /// `cmp` runs under the cache's lock: it must not touch this cache at all.
     pub fn sort(mut self, cmp: impl Fn(&V, &V) -> Ordering + 'static) -> Self {
         self.order = Some(Box::new(cmp));
         self
@@ -128,12 +147,7 @@ where
             // Unsorted: collect only the page. The total comes from the index
             // when it knows it, so the scan stops once the page is full;
             // otherwise the scan runs on to count.
-            // Without a page there is nothing to stop early for.
-            let known = if end == usize::MAX {
-                None
-            } else {
-                self.exact(&inner)
-            };
+            let known = self.exact(&inner);
             // Sized for the page when the total is known, else for a short one.
             let mut items = Vec::with_capacity(
                 known
@@ -175,7 +189,8 @@ where
                 true
             });
         } else {
-            best = Vec::new();
+            // Sized for every match when an index knows how many there are.
+            best = Vec::with_capacity(self.exact(&inner).unwrap_or(0));
             self.scan(&inner, &mut |v| {
                 best.push((total, v));
                 total += 1;
@@ -213,11 +228,16 @@ where
         n
     }
 
-    /// The match count when one lane decides the query on its own and its
+    /// The match count when no filter runs and either no lane narrows the
+    /// query (every item matches) or one lane decides it on its own and its
     /// index knows the count without a scan.
     fn exact(&self, inner: &Inner<K, V>) -> Option<usize> {
+        if !self.filters.is_empty() {
+            return None;
+        }
         match self.lanes.as_slice() {
-            [one] if self.filters.is_empty() => one.imp.exact(inner),
+            [] => Some(inner.items.len()),
+            [one] => one.imp.exact(inner),
             _ => None,
         }
     }

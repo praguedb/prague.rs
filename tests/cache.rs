@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use prague::{
-    Cache, Keyed, ManyIndex, RangeIndex, UniqueIndex, UpdateType, join_many, join_one, or,
+    Cache, Keyed, Lane, ManyIndex, RangeIndex, UniqueIndex, UpdateType, join_many, join_one, or,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -469,4 +472,119 @@ fn readers_run_beside_the_writer() {
     }
     writer.join().unwrap();
     assert_eq!(c.len(), 55);
+}
+
+#[test]
+fn unfiltered_count_and_page_need_no_lane() {
+    let f = fixture();
+    assert_eq!(f.c.query().count(), 5);
+    let r = f.c.query().page(1, 2).execute();
+    assert_eq!((r.items.len(), r.total_count), (2, 5));
+    let r = f.c.query().page(4, 10).execute();
+    assert_eq!((r.items.len(), r.total_count), (1, 5));
+    let r = f.c.query().execute();
+    assert_eq!((ids(&r.items), r.total_count), (vec![1, 2, 3, 4, 5], 5));
+    // A filter still counts by visiting.
+    assert_eq!(f.c.query().filter(|i: &Item| i.brand == "b").count(), 2);
+}
+
+#[test]
+fn an_empty_or_matches_nothing() {
+    let f = fixture();
+    let none: Lane<i32, Item> = or([]);
+    assert_eq!(f.c.query().with(none).count(), 0);
+    let none: Lane<i32, Item> = or([]);
+    let r = f.c.query().with(none).page(0, 10).execute();
+    assert_eq!((r.items.len(), r.total_count), (0, 0));
+    // Inside another or, it adds nothing and names no cache.
+    let r = f.c.query().with(or([or([]), f.brand.eq("a")])).execute();
+    assert_eq!(ids(&r.items), [1, 2]);
+}
+
+#[test]
+#[should_panic(expected = "different caches")]
+fn or_over_two_caches_is_refused() {
+    let (a, b) = (fixture(), fixture());
+    let _ = or([a.brand.eq("a"), b.brand.eq("a")]);
+}
+
+#[test]
+#[should_panic(expected = "another cache")]
+fn a_lane_outliving_its_cache_is_refused() {
+    let lane = {
+        let c: Arc<Cache<i32, Item>> = Cache::new("gone");
+        let brand = c.add_many(|i: &Item| i.brand);
+        brand.eq("a")
+    };
+    // Same types, same index slot, possibly the same address: still another cache.
+    let c: Arc<Cache<i32, Item>> = Cache::new("new");
+    let _brand = c.add_many(|i: &Item| i.brand);
+    let _ = c.query().with(lane).count();
+}
+
+#[test]
+fn a_panicking_extractor_leaves_the_indexes_whole() {
+    let Fixture {
+        c,
+        brand,
+        date,
+        code,
+    } = fixture();
+    let fail = Arc::new(AtomicBool::new(false));
+    let f = fail.clone();
+    // Registered last: every other index has changed by the time it panics.
+    let _boom = c.add_many(move |i: &Item| {
+        assert!(!f.load(Ordering::Relaxed), "an extractor bug");
+        i.id
+    });
+    let state = || {
+        (
+            c.len(),
+            ids(&brand.lookup(&"a")),
+            ids(&brand.lookup(&"z")),
+            c.query().with(date.gte(0)).count(),
+            date.max(),
+            code.get(&"x9").map(|i| i.id),
+            code.get(&"x1").map(|i| i.id),
+        )
+    };
+    let before = state();
+    let bad = Item {
+        id: 9,
+        brand: "z",
+        date: 99,
+        code: Some("x9"),
+    };
+    fail.store(true, Ordering::Relaxed);
+
+    // An add, an update and a remove, each panicking in the last index.
+    let add = catch_unwind(AssertUnwindSafe(|| c.upsert(bad.clone(), 0)));
+    assert!(add.is_err());
+    assert!(c.get(&9).is_none());
+    assert_eq!(state(), before, "a failed add is undone");
+
+    let update = catch_unwind(AssertUnwindSafe(|| {
+        c.upsert(
+            Item {
+                id: 1,
+                ..bad.clone()
+            },
+            0,
+        )
+    }));
+    assert!(update.is_err());
+    assert_eq!(c.get(&1).unwrap().brand, "a");
+    assert_eq!(state(), before, "a failed update is undone");
+
+    let remove = catch_unwind(AssertUnwindSafe(|| c.remove(&1)));
+    assert!(remove.is_err());
+    assert!(c.get(&1).is_some());
+    assert_eq!(state(), before, "a failed remove is undone");
+
+    // The lock it poisoned still serves, and writes go on.
+    fail.store(false, Ordering::Relaxed);
+    assert_eq!(c.upsert(bad, 0), UpdateType::Add);
+    assert_eq!(ids(&brand.lookup(&"z")), [9]);
+    assert_eq!(code.get(&"x9").map(|i| i.id), Some(9));
+    assert_eq!(date.max(), Some(99));
 }
