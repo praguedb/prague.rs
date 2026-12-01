@@ -10,12 +10,12 @@ use prague::Keyed;
 pub struct OperatorInfo {
     pub id: wire::Uuid,
     pub schema_version: i32,
-    pub slug: String,
-    pub name: String,
-    pub legal_entity: Option<String>,
+    pub slug: wire::IStr,
+    pub name: wire::IStr,
+    pub legal_entity: Option<wire::IStr>,
     pub status: OperatorStatus,
     pub base_currency: Currency,
-    pub base_currency_code: String,
+    pub base_currency_code: wire::IStr,
     pub created_at_unix_ms: i64,
     pub updated_at_unix_ms: i64,
 }
@@ -64,8 +64,8 @@ pub struct BrandInfo {
     pub id: wire::Uuid,
     pub schema_version: i32,
     pub operator_id: wire::Uuid,
-    pub slug: String,
-    pub name: String,
+    pub slug: wire::IStr,
+    pub name: wire::IStr,
     pub status: BrandStatus,
     pub created_at_unix_ms: i64,
     pub updated_at_unix_ms: i64,
@@ -114,8 +114,8 @@ pub struct SiteInfo {
     pub schema_version: i32,
     pub brand_id: wire::Uuid,
     pub operator_id: wire::Uuid,
-    pub domain: String,
-    pub slug: String,
+    pub domain: wire::IStr,
+    pub slug: wire::IStr,
     pub created_at_unix_ms: i64,
     pub updated_at_unix_ms: i64,
     pub license_id: wire::Uuid,
@@ -434,14 +434,14 @@ impl Keyed for Setting {
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct CurrencyInfo {
     pub number: i32,
-    pub code: String,
-    pub name: String,
-    pub kind: String,
+    pub code: wire::IStr,
+    pub name: wire::IStr,
+    pub kind: wire::IStr,
     pub minor_unit: i32,
     pub storage_exponent: i32,
     pub is_enabled: bool,
     pub is_pivot: bool,
-    pub provider: String,
+    pub provider: wire::IStr,
 }
 
 impl Decode for CurrencyInfo {
@@ -481,12 +481,12 @@ pub struct ExchangeRate {
     pub pair: i64,
     pub base: i32,
     pub quote: i32,
-    pub base_code: String,
-    pub quote_code: String,
+    pub base_code: wire::IStr,
+    pub quote_code: wire::IStr,
     pub rate_mantissa: i64,
     pub rate_scale: i32,
-    pub source: String,
-    pub provider: String,
+    pub source: wire::IStr,
+    pub provider: wire::IStr,
     pub effective_from_unix_ms: i64,
     pub snapshot_id: i64,
     pub rate_id: i64,
@@ -529,7 +529,7 @@ impl Keyed for ExchangeRate {
 
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct RateProviderStatus {
-    pub provider: String,
+    pub provider: wire::IStr,
     pub snapshot_id: i64,
     pub vendor_timestamp_unix_ms: i64,
     pub next_update_unix_ms: i64,
@@ -558,8 +558,8 @@ impl Decode for RateProviderStatus {
 }
 
 impl Keyed for RateProviderStatus {
-    type Key = String;
-    fn cache_key(&self) -> String {
+    type Key = wire::IStr;
+    fn cache_key(&self) -> wire::IStr {
         self.provider.clone()
     }
 }
