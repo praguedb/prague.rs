@@ -18,7 +18,7 @@ fn int_forms() -> Vec<(Vec<u8>, i64)> {
         ),
         (vec![0xd0, 0x80], -128),
         (vec![0xd1, 0x80, 0x00], -32_768),
-        (vec![0xd2, 0x80, 0x00, 0x00, 0x00], i32::MIN as i64),
+        (vec![0xd2, 0x80, 0x00, 0x00, 0x00], i64::from(i32::MIN)),
         (vec![0xd3, 0x80, 0, 0, 0, 0, 0, 0, 0], i64::MIN),
     ]
 }
@@ -46,7 +46,7 @@ fn integers_in_every_width() {
 #[test]
 fn floats_and_ints_read_as_double() {
     let f32b = [0xca, 0x3f, 0xec, 0xcc, 0xcd]; // 1.85f32
-    assert_eq!(wire::decode::<f64>(&f32b).unwrap(), 1.85f32 as f64);
+    assert_eq!(wire::decode::<f64>(&f32b).unwrap(), f64::from(1.85f32));
     let mut f64b = vec![0xcb];
     f64b.extend_from_slice(&2.5f64.to_be_bytes());
     assert_eq!(wire::decode::<f64>(&f64b).unwrap(), 2.5);

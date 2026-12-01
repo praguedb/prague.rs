@@ -9,7 +9,7 @@ mod reader;
 mod time;
 mod types;
 
-pub use intern::{IStr, intern};
+pub use intern::{IList, IStr, InlineStr, Interner};
 pub use reader::{Kind, Reader};
 pub use rust_decimal::Decimal;
 pub use time::{Date, Timestamp};
@@ -24,6 +24,7 @@ pub struct Error {
 }
 
 impl Error {
+    #[cold]
     pub fn new(msg: impl Into<String>) -> Self {
         Self { msg: msg.into() }
     }
@@ -35,6 +36,9 @@ impl Error {
     }
 
     /// The same error, located at slot `i` of `ty`: `Show[4]: …`.
+    #[cold]
+    #[inline(never)]
+    #[must_use]
     pub fn at(self, ty: &str, i: usize) -> Self {
         Self::new(format!("{ty}[{i}]: {}", self.msg))
     }
@@ -100,6 +104,11 @@ pub trait Decode: Sized {
 #[inline]
 pub fn decode<T: Decode>(b: &[u8]) -> Result<T, Error> {
     T::decode(&mut Reader::new(b))
+}
+
+/// [`decode`], sharing equal strings and lists through `interner`.
+pub fn decode_with<T: Decode>(b: &[u8], interner: &mut Interner) -> Result<T, Error> {
+    T::decode(&mut Reader::with_interner(b, interner))
 }
 
 macro_rules! nil_default {

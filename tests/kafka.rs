@@ -437,3 +437,59 @@ async fn a_missing_topic_fails_fast() {
         .unwrap_err();
     assert!(err.to_string().contains("does not exist"), "{err}");
 }
+
+/// `[id, name]` with the name a shared string, as an `[intern]` member is.
+#[derive(Debug, Default)]
+struct Tagged {
+    id: i64,
+    name: wire::IStr,
+}
+
+impl Keyed for Tagged {
+    type Key = i64;
+    fn cache_key(&self) -> i64 {
+        self.id
+    }
+}
+
+impl Decode for Tagged {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, wire::Error> {
+        let mut x = Self::default();
+        let n = r.read_array_len()?;
+        for i in 0..n {
+            match i {
+                0 => x.id = Decode::decode(r)?,
+                1 => x.name = Decode::decode(r)?,
+                _ => r.skip()?,
+            }
+        }
+        Ok(x)
+    }
+}
+
+#[tokio::test]
+async fn the_feed_shares_equal_strings() {
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let cache: Arc<Cache<i64, Tagged>> = Cache::new("tagged");
+    let mut c = consumer(&errors);
+    c.register(TOPIC, cache.clone(), Options::new()).unwrap();
+    let m = mock(3, vec![vec![put(1, "eu"), put(2, "eu"), put(3, "us")]]);
+    let probe = cache.clone();
+    run_until(c, m, move || probe.len() == 3).await;
+
+    let (a, b, us) = (
+        cache.get(&1).unwrap(),
+        cache.get(&2).unwrap(),
+        cache.get(&3).unwrap(),
+    );
+    assert!(
+        Arc::ptr_eq(&a.name, &b.name),
+        "two records' equal strings share one allocation through the feed's interner"
+    );
+    assert_eq!((&*a.name, &*us.name), ("eu", "us"));
+    assert!(
+        errors.lock().unwrap().is_empty(),
+        "{:?}",
+        errors.lock().unwrap()
+    );
+}

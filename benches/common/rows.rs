@@ -39,6 +39,37 @@ macro_rules! row {
 row!(RowString, String);
 row!(RowIStr, wire::IStr);
 
+/// Interned fields, an interned tag list and an inline name.
+#[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
+pub struct RowCompact {
+    id: i64,
+    region: wire::IStr,
+    currency: wire::IStr,
+    status: wire::IStr,
+    tags: wire::IList,
+    name: wire::InlineStr,
+}
+
+impl Decode for RowCompact {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, wire::Error> {
+        let mut x = Self::default();
+        let n = r.read_array_len()?;
+        for i in 0..n {
+            match i {
+                0 => x.id = Decode::decode(r)?,
+                1 => x.region = Decode::decode(r)?,
+                2 => x.currency = Decode::decode(r)?,
+                3 => x.status = Decode::decode(r)?,
+                4 => x.tags = Decode::decode(r)?,
+                5 => x.name = Decode::decode(r)?,
+                _ => r.skip()?,
+            }
+        }
+        Ok(x)
+    }
+}
+
 pub fn encoded_row(id: i64) -> Vec<u8> {
     fn str(b: &mut Vec<u8>, s: &str) {
         b.push(0xd9);

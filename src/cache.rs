@@ -1,7 +1,9 @@
 use std::any::Any;
 use std::fmt;
 use std::hash::Hash;
-use std::sync::Arc;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError};
 
 use crossbeam_utils::sync::{ShardedLock, ShardedLockReadGuard, ShardedLockWriteGuard};
 
@@ -9,7 +11,9 @@ use crossbeam_utils::sync::{ShardedLock, ShardedLockReadGuard, ShardedLockWriteG
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum UpdateType {
-    /// Rejected by a filter, nothing stored.
+    /// Rejected by a filter, nothing stored. This crate never reports it: a
+    /// filtered record is dropped before it reaches the cache. It is kept so
+    /// the numbering matches Prague (.NET).
     Filtered = 0,
     /// The incoming value equals the stored one.
     Same = 1,
@@ -64,6 +68,30 @@ pub(crate) struct Inner<K, V> {
     pub(crate) indexes: Vec<Box<dyn IndexData<K, V>>>,
 }
 
+/// Runs `step` on every index in order. If one panics (a user's extractor,
+/// most likely), `undo` reverts the indexes already stepped, so the indexes
+/// and the items still agree, and the panic resumes. The index that panicked is
+/// not undone: an extractor panics before its index changes.
+fn each_index<K, V>(
+    indexes: &mut [Box<dyn IndexData<K, V>>],
+    mut step: impl FnMut(&mut dyn IndexData<K, V>),
+    mut undo: impl FnMut(&mut dyn IndexData<K, V>),
+) {
+    let mut done = 0;
+    let run = catch_unwind(AssertUnwindSafe(|| {
+        for ix in indexes.iter_mut() {
+            step(&mut **ix);
+            done += 1;
+        }
+    }));
+    if let Err(panic) = run {
+        for ix in &mut indexes[..done] {
+            undo(&mut **ix);
+        }
+        resume_unwind(panic);
+    }
+}
+
 impl<K: Eq + Hash, V> Inner<K, V> {
     /// [`Cache::apply`] under a write lock the caller holds.
     pub(crate) fn apply(
@@ -78,28 +106,29 @@ impl<K: Eq + Hash, V> Inner<K, V> {
             if fp != 0 && e.fp == fp {
                 return (UpdateType::Same, Some(e.v.clone()));
             }
-            for ix in indexes.iter_mut() {
-                ix.update(&k, &e.v, &v);
-            }
+            each_index(
+                indexes,
+                |ix| ix.update(&k, &e.v, &v),
+                |ix| ix.update(&k, &v, &e.v),
+            );
             let old = std::mem::replace(&mut e.v, v);
             e.fp = fp;
             e.ts = ts;
             return (UpdateType::Update, Some(old));
         }
-        for ix in indexes.iter_mut() {
-            ix.add(&k, &v);
-        }
+        each_index(indexes, |ix| ix.add(&k, &v), |ix| ix.remove(&k, &v));
         items.insert(k, Entry { v, fp, ts });
         (UpdateType::Add, None)
     }
 
     /// [`Cache::remove`] under a write lock the caller holds.
     pub(crate) fn remove(&mut self, k: &K) -> Option<Arc<V>> {
-        let e = self.items.remove(k)?;
-        for ix in self.indexes.iter_mut() {
-            ix.remove(k, &e.v);
-        }
-        Some(e.v)
+        let Inner { items, indexes } = self;
+        // The indexes first: the entry stays until every index let go of it,
+        // so a panic leaves both as they were.
+        let e = items.get(k)?;
+        each_index(indexes, |ix| ix.remove(k, &e.v), |ix| ix.add(k, &e.v));
+        items.remove(k).map(|e| e.v)
     }
 }
 
@@ -113,9 +142,20 @@ impl<K, V> Inner<K, V> {
     }
 }
 
+/// Hands every cache its id, so a lane can tell its cache from any other,
+/// including one allocated later at the same address.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
 /// The latest value per key, plus its secondary indexes. Clone the `Arc` to
 /// share it between the consumer feeding it and the code reading it.
+///
+/// Every closure this crate runs while it holds the cache's lock (an `each`
+/// callback, a query's `filter` and `sort`, an index extractor, a join's key
+/// function) must not touch the same cache at all, to read or to write: a
+/// read waits behind a queued writer, which waits behind the read the closure
+/// runs under, and the thread deadlocks.
 pub struct Cache<K, V> {
+    id: u64,
     name: String,
     key_of: Box<dyn Fn(&V) -> K + Send + Sync>,
     /// Sharded: a reader takes one shard's lock, picked by its thread, so readers
@@ -142,6 +182,7 @@ where
         key_of: impl Fn(&V) -> K + Send + Sync + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             name: name.into(),
             key_of: Box::new(key_of),
             inner: ShardedLock::new(Inner {
@@ -155,14 +196,20 @@ where
         &self.name
     }
 
+    /// This cache's process-unique id.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     pub(crate) fn read(&self) -> ShardedLockReadGuard<'_, Inner<K, V>> {
-        // A panic in a reader's closure poisons nothing that matters: the data
-        // is only ever changed whole, under the write lock.
-        self.inner.read().unwrap_or_else(|e| e.into_inner())
+        // Only a panic under the write guard poisons the lock, and the write
+        // paths roll their indexes back before such a panic leaves them
+        // (`each_index`), so the data a poisoned lock guards is still whole.
+        self.inner.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn write(&self) -> ShardedLockWriteGuard<'_, Inner<K, V>> {
-        self.inner.write().unwrap_or_else(|e| e.into_inner())
+        self.inner.write().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn len(&self) -> usize {
@@ -194,7 +241,9 @@ where
     }
 
     /// Calls `f` for every entry under the shared lock until it returns false.
-    /// `f` must not write to this cache.
+    /// `f` must not touch this cache at all, to read or to write: it runs
+    /// under the cache's lock, and a read from it deadlocks once a writer
+    /// waits.
     pub fn each(&self, mut f: impl FnMut(&K, &Arc<V>) -> bool) {
         for (k, e) in &self.read().items {
             if !f(k, &e.v) {

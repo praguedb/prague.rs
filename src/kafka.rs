@@ -49,7 +49,14 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Config(_) => None,
+            Error::Kafka(e) => Some(e),
+        }
+    }
+}
 
 impl From<confluent_kafka::common::Error> for Error {
     fn from(e: confluent_kafka::common::Error) -> Self {
@@ -69,6 +76,18 @@ pub struct Config {
     pub on_error: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
+/// Shows the property names only: their values can be credentials.
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("brokers", &self.brokers)
+            .field("vars", &self.vars)
+            .field("properties", &self.properties.keys().collect::<Vec<_>>())
+            .field("on_error", &self.on_error.as_ref().map(|_| "Fn"))
+            .finish()
+    }
+}
+
 /// What a binding does with one record.
 trait Binding: Send {
     /// Filters and decodes `r` into a pending write, outside the cache's lock.
@@ -79,7 +98,7 @@ trait Binding: Send {
 }
 
 /// Resolves when every registered topic is loaded. Clone it freely.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Loaded(watch::Receiver<Vec<String>>);
 
 impl Loaded {
@@ -120,9 +139,25 @@ pub struct Consumer {
     cfg: Config,
     on_error: Arc<dyn Fn(String) + Send + Sync>,
     /// Looked up per record: foldhash, not SipHash.
-    bindings: crate::cache::Map<String, Box<dyn Binding>>,
+    bindings: crate::cache::Map<String, Slot>,
     /// The topics not yet loaded.
     loaded: watch::Sender<Vec<String>>,
+}
+
+/// A topic's binding, with whether the topic is loaded, so a record's one
+/// lookup finds both.
+struct Slot {
+    live: bool,
+    binding: Box<dyn Binding>,
+}
+
+impl fmt::Debug for Consumer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Consumer")
+            .field("cfg", &self.cfg)
+            .field("topics", &self.bindings.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Consumer {
@@ -134,7 +169,7 @@ impl Consumer {
         Self {
             cfg,
             on_error,
-            bindings: Default::default(),
+            bindings: crate::cache::Map::default(),
             loaded: watch::Sender::new(Vec::new()),
         }
     }
@@ -158,12 +193,21 @@ impl Consumer {
             cache,
             opts,
             pending: Vec::new(),
-            staged: Default::default(),
+            staged: crate::cache::Map::default(),
             seed: foldhash::quality::RandomState::default(),
+            interner: wire::Interner::new(),
+            dead: Vec::new(),
+            changes: Vec::new(),
             on_error: self.on_error.clone(),
         };
         self.loaded.send_modify(|p| p.push(topic.clone()));
-        self.bindings.insert(topic, Box::new(b));
+        self.bindings.insert(
+            topic,
+            Slot {
+                live: false,
+                binding: Box::new(b),
+            },
+        );
         Ok(())
     }
 
@@ -247,8 +291,8 @@ impl Consumer {
                 parts.insert(tp.clone(), end);
             }
         }
-        let mut live: crate::cache::Set<String> = Default::default();
-        Self::settle(&self.loaded, client, &mut pending, &mut live).await?;
+        let mut all_live =
+            Self::settle(&self.loaded, client, &mut pending, &mut self.bindings).await?;
 
         let mut shutdown = std::pin::pin!(shutdown);
         loop {
@@ -262,7 +306,11 @@ impl Consumer {
                 Err(e) if e.is_wakeup_error() => continue,
                 Err(e) => {
                     (self.on_error)(format!("poll: {e}"));
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    tokio::select! {
+                        biased;
+                        () = &mut shutdown => return Ok(()),
+                        () = tokio::time::sleep(Duration::from_millis(100)) => {}
+                    }
                     continue;
                 }
             };
@@ -273,34 +321,39 @@ impl Consumer {
                 tokio::task::yield_now().await;
             }
             for r in &records {
-                if let Some(b) = self.bindings.get_mut(r.topic()) {
-                    b.stage(r, live.contains(r.topic()));
+                if let Some(s) = self.bindings.get_mut(r.topic()) {
+                    s.binding.stage(r, s.live);
                 }
             }
-            for (topic, b) in &mut self.bindings {
-                b.flush(live.contains(topic));
+            for s in self.bindings.values_mut() {
+                s.binding.flush(s.live);
             }
-            if live.len() < self.bindings.len() {
-                Self::settle(&self.loaded, client, &mut pending, &mut live).await?;
+            if !all_live {
+                all_live =
+                    Self::settle(&self.loaded, client, &mut pending, &mut self.bindings).await?;
             }
         }
     }
 
     /// Marks topics loaded whose every partition's position has reached its
     /// end offset. Position, not the last record seen: control records and
-    /// deleted segments advance it without a record to see.
+    /// deleted segments advance it without a record to see. Reports whether
+    /// every topic is loaded.
     ///
-    /// It borrows the signal and not `self`: a `&self` held across the awaits
-    /// would need the bindings to be `Sync`, and the consumer's future could
-    /// not be spawned.
+    /// It borrows the signal and the bindings, not `self`: a `&self` held
+    /// across the awaits would need the bindings to be `Sync`, and the
+    /// consumer's future could not be spawned. A `&mut` needs only `Send`.
     async fn settle<C: KafkaApi<Vec<u8>, Vec<u8>>>(
         loaded: &watch::Sender<Vec<String>>,
         client: &mut C,
         pending: &mut HashMap<String, HashMap<TopicPartition, i64>>,
-        live: &mut crate::cache::Set<String>,
-    ) -> Result<(), Error> {
+        bindings: &mut crate::cache::Map<String, Slot>,
+    ) -> Result<bool, Error> {
         for (topic, parts) in pending.iter_mut() {
-            if live.contains(topic) {
+            let Some(slot) = bindings.get_mut(topic) else {
+                continue;
+            };
+            if slot.live {
                 continue;
             }
             let mut reached = Vec::new();
@@ -313,26 +366,27 @@ impl Consumer {
                 parts.remove(&tp);
             }
             if parts.is_empty() {
-                live.insert(topic.clone());
+                slot.live = true;
             }
         }
         loaded.send_if_modified(|p| {
             let before = p.len();
-            p.retain(|t| !live.contains(t));
+            p.retain(|t| !bindings.get(t).is_some_and(|s| s.live));
             p.len() != before
         });
-        Ok(())
+        Ok(bindings.values().all(|s| s.live))
     }
 }
+
+type Predicate<T> = Box<dyn Fn(&T) -> bool + Send>;
 
 /// Observes a live change: the key, the value now stored (on Delete, the value
 /// removed) and the value it replaced. It runs on the consume task and must not
 /// block.
-type Predicate<T> = Box<dyn Fn(&T) -> bool + Send>;
-
 pub type AfterHandler<K, V> = Box<dyn FnMut(UpdateType, &K, &Arc<V>, Option<&Arc<V>>) + Send>;
 
 /// How one cache is fed from its topic.
+#[must_use = "options do nothing until registered"]
 pub struct Options<K, V> {
     key_filters: Vec<Predicate<K>>,
     /// Each with whether a rejection deletes the key.
@@ -351,6 +405,18 @@ impl<K, V> Default for Options<K, V> {
             delete_on_decode_error: false,
             after: Vec::new(),
         }
+    }
+}
+
+impl<K, V> fmt::Debug for Options<K, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Options")
+            .field("key_filters", &self.key_filters.len())
+            .field("value_filters", &self.value_filters.len())
+            .field("header_filters", &self.header_filters)
+            .field("delete_on_decode_error", &self.delete_on_decode_error)
+            .field("after", &self.after.len())
+            .finish()
     }
 }
 
@@ -413,11 +479,22 @@ impl<K, V> Options<K, V> {
 /// consumer filtering out another tenant does not act on that tenant's
 /// removals. A tombstone missing a required header still applies, because
 /// producers do not stamp headers on a delete.
+#[must_use = "a header filter does nothing until added to options"]
 pub struct HeaderFilter {
     key: String,
     required: bool,
     delete_on_reject: bool,
     pass: Predicate<[u8]>,
+}
+
+impl fmt::Debug for HeaderFilter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HeaderFilter")
+            .field("key", &self.key)
+            .field("required", &self.required)
+            .field("delete_on_reject", &self.delete_on_reject)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HeaderFilter {
@@ -579,8 +656,19 @@ struct CacheBinding<K, V> {
     /// Seeds the change fingerprint. foldhash's quality variant: 64 bits whose
     /// collisions are as rare as SipHash's on producer data, several times faster.
     seed: foldhash::quality::RandomState,
+    /// Shares equal strings and lists across this cache's values.
+    interner: wire::Interner,
+    /// Values a flush replaced or removed, dropped once the write lock is
+    /// released so a value graph is not freed while readers wait. Reused.
+    dead: Vec<Arc<V>>,
+    /// The changes a flush hands to the after handlers. Reused.
+    changes: Vec<Change<K, V>>,
     on_error: Arc<dyn Fn(String) + Send + Sync>,
 }
+
+/// What an after handler is told: the update, the key, the value now stored
+/// and the value replaced.
+type Change<K, V> = (UpdateType, K, Arc<V>, Option<Arc<V>>);
 
 impl<K, V> CacheBinding<K, V>
 where
@@ -655,6 +743,11 @@ where
         };
         let value = match r.value() {
             Some(v) if !v.is_empty() => v.as_slice(),
+            // A delete of a key neither staged nor held changes nothing: it
+            // need not take the write lock.
+            _ if !self.staged.contains_key(&k) && self.cache.fingerprint(&k).is_none() => {
+                return;
+            }
             _ => return self.remove(live, k),
         };
         // A filter that panics rejects, as one that returns false does.
@@ -678,7 +771,7 @@ where
         if held == Some(fp) {
             return;
         }
-        let mut v = match wire::decode::<V>(value) {
+        let mut v = match wire::decode_with::<V>(value, &mut self.interner) {
             Ok(v) => v,
             Err(e) => {
                 (self.on_error)(format!("{}: value: {e}", at()));
@@ -712,30 +805,44 @@ where
         }
         self.staged.clear();
         let notify = live && !self.opts.after.is_empty();
-        let mut changes = Vec::new();
         {
             let mut inner = self.cache.write();
             for op in self.pending.drain(..) {
                 match op {
-                    Op::Put(k, v, fp, ts) => {
+                    Op::Put(k, v, fp, ts) if notify => {
                         let (u, old) = inner.apply(k.clone(), v.clone(), fp, ts);
-                        if notify && u != UpdateType::Same {
-                            changes.push((u, k, v, old));
+                        if u == UpdateType::Same {
+                            self.dead.push(v);
+                            self.dead.extend(old);
+                        } else {
+                            self.changes.push((u, k, v, old));
                         }
                     }
+                    // Nothing to report: the key and value move in.
+                    Op::Put(k, v, fp, ts) => {
+                        let (_, old) = inner.apply(k, v, fp, ts);
+                        self.dead.extend(old);
+                    }
                     Op::Remove(k) => {
-                        if let Some(old) = inner.remove(&k)
-                            && notify
-                        {
-                            changes.push((UpdateType::Delete, k, old.clone(), Some(old)));
+                        if let Some(old) = inner.remove(&k) {
+                            if notify {
+                                self.changes
+                                    .push((UpdateType::Delete, k, old.clone(), Some(old)));
+                            } else {
+                                self.dead.push(old);
+                            }
                         }
                     }
                 }
             }
         }
+        // The lock is released: free what the batch replaced.
+        self.dead.clear();
         // Outside the lock: a handler may read the cache.
-        for (u, k, cur, old) in changes {
+        let mut changes = std::mem::take(&mut self.changes);
+        for (u, k, cur, old) in changes.drain(..) {
             self.notify(u, &k, &cur, old.as_ref());
         }
+        self.changes = changes;
     }
 }

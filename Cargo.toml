@@ -30,6 +30,18 @@ tokio = { version = "1", features = ["sync", "time", "macros"], optional = true 
 foldhash = "0.2"
 crossbeam-utils = "0.8"
 smallvec = { version = "1", features = ["union"] }
+compact_str = "0.9"
+
+[lints.rust]
+# Forbidden in the library (lib.rs); denied here, so only the allocs bench's
+# counting allocator, which cannot be written without it, opts out.
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+cast_lossless = "warn"
+default_trait_access = "warn"
+return_self_not_must_use = "warn"
 
 [dev-dependencies]
 criterion = { version = "0.7", default-features = false }

@@ -249,7 +249,7 @@ fn concurrent(c: &mut Criterion) {
                 let readers: Vec<_> = (0..4)
                     .map(|t| {
                         s.spawn(move || {
-                            let mut k = t as i64;
+                            let mut k = i64::from(t);
                             for _ in 0..PER {
                                 k = (k * 31 + 7) % N;
                                 black_box(cache.get(&k));
@@ -276,12 +276,48 @@ fn decode(c: &mut Criterion) {
     let mut g = c.benchmark_group("decode");
     g.throughput(Throughput::Bytes(bytes.len() as u64));
     let row = rows::encoded_row(4242);
+    let mut interner = wire::Interner::new();
     g.bench_function("row_strings", |b| {
         b.iter(|| black_box(wire::decode::<rows::RowString>(black_box(&row))))
     });
     g.bench_function("row_interned", |b| {
-        b.iter(|| black_box(wire::decode::<rows::RowIStr>(black_box(&row))))
+        b.iter(|| {
+            black_box(wire::decode_with::<rows::RowIStr>(
+                black_box(&row),
+                &mut interner,
+            ))
+        })
     });
+    // 8 threads decoding different rows at once: the pool's shards under load.
+    let many: Vec<Vec<u8>> = (0..10_000).map(rows::encoded_row).collect();
+    g.throughput(Throughput::Elements(8 * many.len() as u64));
+    for (name, interned) in [("rows_x8_strings", false), ("rows_x8_interned", true)] {
+        g.bench_function(name, |b| {
+            b.iter(|| {
+                thread::scope(|s| {
+                    for t in 0..8 {
+                        let many = &many;
+                        s.spawn(move || {
+                            // Each decoder owns its interner, as each feed does.
+                            let mut interner = wire::Interner::new();
+                            for i in 0..many.len() {
+                                let r = &many[(i + t * 1250) % many.len()];
+                                if interned {
+                                    black_box(
+                                        wire::decode_with::<rows::RowIStr>(r, &mut interner)
+                                            .unwrap(),
+                                    );
+                                } else {
+                                    black_box(wire::decode::<rows::RowString>(r).unwrap());
+                                }
+                            }
+                        });
+                    }
+                })
+            })
+        });
+    }
+    g.throughput(Throughput::Bytes(bytes.len() as u64));
     g.bench_function("product", |b| {
         b.iter(|| black_box(wire::decode::<Product>(black_box(&bytes))))
     });
