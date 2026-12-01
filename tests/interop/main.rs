@@ -1,9 +1,5 @@
 //! The generated contracts against fixtures Prague (.NET) wrote.
 
-// Contracts generated before praguec emitted `praguedb::` import `prague::`;
-// this alias is the bridge a consumer can use too (see the README).
-extern crate praguedb as prague;
-
 mod contracts;
 
 mod catalog;
