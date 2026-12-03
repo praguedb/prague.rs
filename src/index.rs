@@ -426,6 +426,79 @@ where
         }
     }
 
+    /// The Many index named `name`, added with `of` the first time the name is
+    /// asked for. A later call returns that index and does not run its own
+    /// `of`, so code that reaches one cache from several places (two clients
+    /// that share it) indexes it once. praguec's clients name a join's
+    /// reverse index after its foreign key. `of` must not touch this cache,
+    /// nor panic, as in [`add_unique`](Self::add_unique).
+    ///
+    /// # Panics
+    ///
+    /// If `name` was given to a Many index of another value type.
+    pub fn many_index<I>(
+        self: &Arc<Self>,
+        name: &str,
+        of: impl Fn(&V) -> I + Send + Sync + 'static,
+    ) -> ManyIndex<K, V, I>
+    where
+        I: Eq + Hash + Clone + Send + Sync + 'static,
+    {
+        self.many_index_opt(name, move |v| Some(of(v)))
+    }
+
+    /// The Many index named `name`, as [`many_index`](Self::many_index), over
+    /// `of(v)` when it is `Some`.
+    ///
+    /// # Panics
+    ///
+    /// If `name` was given to a Many index of another value type.
+    pub fn many_index_opt<I>(
+        self: &Arc<Self>,
+        name: &str,
+        of: impl Fn(&V) -> Option<I> + Send + Sync + 'static,
+    ) -> ManyIndex<K, V, I>
+    where
+        I: Eq + Hash + Clone + Send + Sync + 'static,
+    {
+        // One write lock for the lookup and the add, so two threads asking for
+        // the same name get one index.
+        let mut inner = self.write();
+        if let Some(&slot) = inner.named.get(name) {
+            let Some(data) = inner.indexes[slot]
+                .as_any()
+                .downcast_ref::<ManyData<K, V, I>>()
+            else {
+                panic!(
+                    "{}: index {name:?} is not a Many index of this value type",
+                    self.name()
+                );
+            };
+            return ManyIndex {
+                c: self.clone(),
+                slot,
+                of: data.of.clone(),
+            };
+        }
+        let of: Of<V, I> = Arc::new(of);
+        let mut data = ManyData {
+            of: of.clone(),
+            m: Map::default(),
+        };
+        for (k, e) in &inner.items {
+            data.add(k, &e.v);
+        }
+        inner.indexes.push(Box::new(data));
+        let slot = inner.indexes.len() - 1;
+        inner.named.insert(name.to_owned(), slot);
+        drop(inner);
+        ManyIndex {
+            c: self.clone(),
+            slot,
+            of,
+        }
+    }
+
     /// Indexes `of(v)` in order, for range lanes and min/max. `of` must not
     /// touch this cache, nor panic, as in [`add_unique`](Self::add_unique).
     pub fn add_range<I>(

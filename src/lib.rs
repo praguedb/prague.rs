@@ -31,7 +31,7 @@ pub use cache::{Cache, Keyed, UpdateType};
 pub use index::{Lane, ManyIndex, RangeIndex, RangeLane, UniqueIndex, or};
 pub use join::{Many, One, join_many, join_one};
 pub use query::{Query, Results};
-pub use topic::resolve_topic;
+pub use topic::{Topic, resolve_topic};
 
 // The types a service shares across threads keep their auto traits: a change
 // that loses one fails the build here, not in a caller.

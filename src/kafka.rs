@@ -11,6 +11,7 @@
 //! reached the end offset observed at startup. After-handlers fire only once a
 //! topic is loaded, so they see live changes and not the replay.
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
@@ -27,8 +28,9 @@ use confluent_kafka::consumer::{
 };
 use tokio::sync::watch;
 
+use crate::topic::Topic;
 use crate::wire::{self, Decode, HeaderValue, Meta};
-use crate::{Cache, UpdateType, resolve_topic};
+use crate::{Cache, Keyed, UpdateType, resolve_topic};
 
 /// The records this feeder reads: raw key and value bytes.
 pub type Record = ConsumerRecord<Vec<u8>, Vec<u8>>;
@@ -95,6 +97,9 @@ trait Binding: Send {
     /// Applies the pending writes under one write lock, then runs the after
     /// handlers on what changed.
     fn flush(&mut self, live: bool);
+    /// The binding as its concrete type, for a repeat registration to find
+    /// the cache and options it adds to.
+    fn as_any_mut(&mut self) -> &mut dyn Any;
 }
 
 /// Resolves when every registered topic is loaded. Clone it freely.
@@ -151,6 +156,15 @@ struct Slot {
     binding: Box<dyn Binding>,
 }
 
+/// What a topic is bound to, for a registration that may add to it.
+enum Bound<'a, K, V> {
+    Free,
+    /// A cache of the asked key and value types.
+    Same(&'a mut CacheBinding<K, V>),
+    /// A cache of other types.
+    Other,
+}
+
 impl fmt::Debug for Consumer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Consumer")
@@ -174,7 +188,10 @@ impl Consumer {
         }
     }
 
-    /// Binds `cache` to the topic named by `template`.
+    /// Binds `cache` to the topic named by `template`. Binding the same cache
+    /// to its topic again adds `opts` to the ones it has, as
+    /// [`cache`](Self::cache) does; binding another cache to a bound topic is
+    /// an error.
     pub fn register<K, V>(
         &mut self,
         template: &str,
@@ -186,9 +203,84 @@ impl Consumer {
         V: Decode + Send + Sync + 'static,
     {
         let topic = resolve_topic(template, &self.cfg.vars).map_err(Error::Config)?;
-        if self.bindings.contains_key(&topic) {
-            return Err(Error::Config(format!("topic {topic:?} registered twice")));
+        match self.bound::<K, V>(&topic) {
+            Bound::Free => {
+                self.bind(topic, cache, opts);
+                Ok(())
+            }
+            Bound::Same(b) if Arc::ptr_eq(&b.cache, &cache) => {
+                b.opts.stack(opts);
+                Ok(())
+            }
+            _ => Err(Error::Config(format!("topic {topic:?} registered twice"))),
         }
+    }
+
+    /// The cache fed by the topic named by `template`, created and bound on
+    /// the first call. A later call for the same topic, from this code or
+    /// another client sharing the consumer, returns the same cache and adds
+    /// `opts` to its options: filters must all pass, and every after handler
+    /// runs. That is Prague (.NET)'s rule for a cache two registrations share.
+    /// A cache created here is named after its topic.
+    ///
+    /// It fails if the topic already feeds a cache of another key or value type.
+    pub fn cache<V>(
+        &mut self,
+        template: &str,
+        opts: Options<V::Key, V>,
+    ) -> Result<Arc<Cache<V::Key, V>>, Error>
+    where
+        V: Keyed + Decode + Send + Sync + 'static,
+        V::Key: Decode,
+    {
+        let topic = resolve_topic(template, &self.cfg.vars).map_err(Error::Config)?;
+        match self.bound::<V::Key, V>(&topic) {
+            Bound::Same(b) => {
+                b.opts.stack(opts);
+                Ok(b.cache.clone())
+            }
+            Bound::Other => Err(Error::Config(format!(
+                "topic {topic:?} already feeds a cache of another type than {}",
+                std::any::type_name::<V>()
+            ))),
+            Bound::Free => {
+                let cache = Cache::new(topic.clone());
+                self.bind(topic, cache.clone(), opts);
+                Ok(cache)
+            }
+        }
+    }
+
+    /// The cache of `V`'s rows, fed by the topic `V` names: [`cache`](Self::cache)
+    /// with [`Topic::TOPIC`]. praguec's clients register through it.
+    pub fn cache_of<V>(&mut self, opts: Options<V::Key, V>) -> Result<Arc<Cache<V::Key, V>>, Error>
+    where
+        V: Keyed + Topic + Decode + Send + Sync + 'static,
+        V::Key: Decode,
+    {
+        self.cache(V::TOPIC, opts)
+    }
+
+    /// What `topic` is bound to, seen as a binding of `K` and `V`.
+    fn bound<K, V>(&mut self, topic: &str) -> Bound<'_, K, V>
+    where
+        K: 'static,
+        V: 'static,
+    {
+        match self.bindings.get_mut(topic) {
+            None => Bound::Free,
+            Some(s) => match s.binding.as_any_mut().downcast_mut::<CacheBinding<K, V>>() {
+                Some(b) => Bound::Same(b),
+                None => Bound::Other,
+            },
+        }
+    }
+
+    fn bind<K, V>(&mut self, topic: String, cache: Arc<Cache<K, V>>, opts: Options<K, V>)
+    where
+        K: Decode + Eq + Hash + Clone + Send + Sync + 'static,
+        V: Decode + Send + Sync + 'static,
+    {
         let b = CacheBinding {
             cache,
             opts,
@@ -208,7 +300,6 @@ impl Consumer {
                 binding: Box::new(b),
             },
         );
-        Ok(())
     }
 
     /// A handle that resolves once every topic is loaded.
@@ -423,6 +514,16 @@ impl<K, V> fmt::Debug for Options<K, V> {
 impl<K, V> Options<K, V> {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Adds `more`'s filters and handlers to these: a registration of a cache
+    /// that is already bound.
+    fn stack(&mut self, more: Self) {
+        self.key_filters.extend(more.key_filters);
+        self.value_filters.extend(more.value_filters);
+        self.header_filters.extend(more.header_filters);
+        self.delete_on_decode_error |= more.delete_on_decode_error;
+        self.after.extend(more.after);
     }
 
     /// Drops records whose key fails `keep`. Tombstones are not filtered: a
@@ -731,6 +832,10 @@ where
     K: Decode + Eq + Hash + Clone + Send + Sync + 'static,
     V: Decode + Send + Sync + 'static,
 {
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
     fn stage(&mut self, r: &Record, live: bool) {
         let at = || format!("{}[{}]@{}", r.topic(), r.partition(), r.offset());
         let verdict = header_verdict(&self.opts.header_filters, r);

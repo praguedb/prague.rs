@@ -66,6 +66,9 @@ pub(crate) trait IndexData<K, V>: Send + Sync {
 pub(crate) struct Inner<K, V> {
     pub(crate) items: Map<K, Entry<V>>,
     pub(crate) indexes: Vec<Box<dyn IndexData<K, V>>>,
+    /// The slot of each index added by name, so a second request for it
+    /// gets the first one rather than a copy.
+    pub(crate) named: Map<String, usize>,
 }
 
 /// Runs `step` on every index in order. If one panics (a user's extractor,
@@ -101,7 +104,7 @@ impl<K: Eq + Hash, V> Inner<K, V> {
         fp: u64,
         ts: i64,
     ) -> (UpdateType, Option<Arc<V>>) {
-        let Inner { items, indexes } = self;
+        let Inner { items, indexes, .. } = self;
         if let Some(e) = items.get_mut(&k) {
             if fp != 0 && e.fp == fp {
                 return (UpdateType::Same, Some(e.v.clone()));
@@ -123,7 +126,7 @@ impl<K: Eq + Hash, V> Inner<K, V> {
 
     /// [`Cache::remove`] under a write lock the caller holds.
     pub(crate) fn remove(&mut self, k: &K) -> Option<Arc<V>> {
-        let Inner { items, indexes } = self;
+        let Inner { items, indexes, .. } = self;
         // The indexes first: the entry stays until every index let go of it,
         // so a panic leaves both as they were.
         let e = items.get(k)?;
@@ -188,6 +191,7 @@ where
             inner: ShardedLock::new(Inner {
                 items: Map::default(),
                 indexes: Vec::new(),
+                named: Map::default(),
             }),
         })
     }

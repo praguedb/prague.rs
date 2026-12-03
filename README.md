@@ -127,6 +127,25 @@ Indexes: `add_unique`, `add_many`, `add_range`, plus `…_opt` variants whose ex
 from the lane with the fewest candidates and checks the rest against each value. If any lane is
 empty, the query returns before fetching anything. A lane from another cache's index is refused.
 
+### Generated clients
+
+A schema's `client` compiles to a struct of its caches, registered on one consumer. Each cache is
+bound to its row type's topic (`praguedb::Topic`) through `Consumer::cache_of`, so two clients
+that list the same member, or a client and code that registers the cache by hand, share one cache,
+and the options each passes stack on it. The client's joins are methods and reverse indexes on it.
+With a `[topic]` on `Product` and `Offer`, and `client Shop { consume Product; consume Offer; }` in
+the schema:
+
+```rust
+let shop = ShopClient::register(&mut c, ShopCaches {
+    product: Options::new().value_filter(|p: &shop::Product| p.published, true),
+    ..Default::default()
+})?;
+let product = shop.offer_product_id(&offer);        // the Product an Offer names
+let offers = shop.offer_by_product_id.lookup(&42);  // the Offers of product 42
+let same = c.cache_of::<shop::Product>(Options::new())?; // shop.product, with no new binding
+```
+
 ## Semantics, as in Prague (.NET)
 
 - Message key = MessagePack of the cache key, value = MessagePack of the item, empty value =
