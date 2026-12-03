@@ -506,6 +506,10 @@ impl Keyed for GenreInfo {
     }
 }
 
+impl praguedb::Topic for GenreInfo {
+    const TOPIC: &'static str = "show.genre.cache.v1";
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct SourceInfo {
     pub id: i32,
@@ -545,6 +549,10 @@ impl Keyed for SourceInfo {
     fn cache_key(&self) -> i32 {
         self.id.clone()
     }
+}
+
+impl praguedb::Topic for SourceInfo {
+    const TOPIC: &'static str = "show.source.cache.v1";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
@@ -588,6 +596,10 @@ impl Keyed for CountryInfo {
     }
 }
 
+impl praguedb::Topic for CountryInfo {
+    const TOPIC: &'static str = "show.country.cache.v1";
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct TourInfo {
     pub id: wire::Uuid,
@@ -629,6 +641,10 @@ impl Keyed for TourInfo {
     fn cache_key(&self) -> wire::Uuid {
         self.id.clone()
     }
+}
+
+impl praguedb::Topic for TourInfo {
+    const TOPIC: &'static str = "show.tour.cache.v1";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
@@ -686,6 +702,10 @@ impl Keyed for ActInfo {
     }
 }
 
+impl praguedb::Topic for ActInfo {
+    const TOPIC: &'static str = "show.act.cache.v1";
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct PerformerInfo {
     pub id: i64,
@@ -737,6 +757,10 @@ impl Keyed for PerformerInfo {
     }
 }
 
+impl praguedb::Topic for PerformerInfo {
+    const TOPIC: &'static str = "show.performer.cache.v1";
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct VenueInfo {
     pub id: i64,
@@ -780,6 +804,10 @@ impl Keyed for VenueInfo {
     fn cache_key(&self) -> i64 {
         self.id.clone()
     }
+}
+
+impl praguedb::Topic for VenueInfo {
+    const TOPIC: &'static str = "show.venue.cache.v1";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
@@ -827,6 +855,10 @@ impl Keyed for EditionInfo {
     fn cache_key(&self) -> wire::Uuid {
         self.id.clone()
     }
+}
+
+impl praguedb::Topic for EditionInfo {
+    const TOPIC: &'static str = "show.edition.cache.v1";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
@@ -882,6 +914,10 @@ impl Keyed for ShowInfo {
     fn cache_key(&self) -> i64 {
         self.id.clone()
     }
+}
+
+impl praguedb::Topic for ShowInfo {
+    const TOPIC: &'static str = "show.show.cache.v1";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
@@ -951,6 +987,10 @@ impl Keyed for GenreMappingInfo {
     }
 }
 
+impl praguedb::Topic for GenreMappingInfo {
+    const TOPIC: &'static str = "show.genre-mapping.cache.v1";
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ActMappingInfo {
     pub key: MappingKey,
@@ -992,6 +1032,10 @@ impl Keyed for ActMappingInfo {
     fn cache_key(&self) -> MappingKey {
         self.key.clone()
     }
+}
+
+impl praguedb::Topic for ActMappingInfo {
+    const TOPIC: &'static str = "show.act-mapping.cache.v1";
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -1037,6 +1081,10 @@ impl Keyed for EditionMappingInfo {
     }
 }
 
+impl praguedb::Topic for EditionMappingInfo {
+    const TOPIC: &'static str = "show.edition-mapping.cache.v1";
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ShowMappingInfo {
     pub key: MappingKey,
@@ -1080,6 +1128,10 @@ impl Keyed for ShowMappingInfo {
     }
 }
 
+impl praguedb::Topic for ShowMappingInfo {
+    const TOPIC: &'static str = "show.show-mapping.cache.v1";
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct TierFamilyInfo {
     pub id: i32,
@@ -1121,6 +1173,10 @@ impl Keyed for TierFamilyInfo {
     fn cache_key(&self) -> i32 {
         self.id.clone()
     }
+}
+
+impl praguedb::Topic for TierFamilyInfo {
+    const TOPIC: &'static str = "show.tier-family.cache.v1";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
@@ -1230,6 +1286,10 @@ impl Keyed for TicketTypeInfo {
     }
 }
 
+impl praguedb::Topic for TicketTypeInfo {
+    const TOPIC: &'static str = "show.ticket-type.cache.v1";
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct SetKey {
     pub genre_id: i32,
@@ -1301,6 +1361,10 @@ impl Keyed for SetInfo {
     fn cache_key(&self) -> SetKey {
         self.key.clone()
     }
+}
+
+impl praguedb::Topic for SetInfo {
+    const TOPIC: &'static str = "show.set.cache.v1";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]

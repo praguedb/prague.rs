@@ -460,6 +460,10 @@ impl Keyed for SourceShowInfo {
     }
 }
 
+impl praguedb::Topic for SourceShowInfo {
+    const TOPIC: &'static str = "show.source.show.cache.v1";
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct SetScore {
     pub number: i32,
@@ -557,6 +561,10 @@ impl Keyed for SourceLiveShowInfo {
     }
 }
 
+impl praguedb::Topic for SourceLiveShowInfo {
+    const TOPIC: &'static str = "show.source.live-show.cache.v1";
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Quote {
     pub price: f64,
@@ -646,4 +654,8 @@ impl Keyed for SourceTicketTypeInfo {
     fn cache_key(&self) -> TicketTypeKey {
         self.key.clone()
     }
+}
+
+impl praguedb::Topic for SourceTicketTypeInfo {
+    const TOPIC: &'static str = "show.source.ticket-type.cache.v1";
 }

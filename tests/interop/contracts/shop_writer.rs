@@ -178,6 +178,10 @@ impl Keyed for Product {
     }
 }
 
+impl praguedb::Topic for Product {
+    const TOPIC: &'static str = "Cache.[v:tenant].Product";
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct Offer {
     pub product_id: i64,
@@ -239,6 +243,10 @@ impl Keyed for Offer {
             offer_id: self.id.clone(),
         }
     }
+}
+
+impl praguedb::Topic for Offer {
+    const TOPIC: &'static str = "Cache.[v:tenant].Offer";
 }
 
 impl Offer {
