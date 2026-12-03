@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Writes testdata/net/: every fixture in testdata/ read by Prague (.NET) into
+    praguec's C# types and written back through CacheSerde, so the bytes are
+    what a .NET producer writes for those values today. The plain Rust encoder
+    is held to them byte for byte (tests/plain). gen/ is praguec's C# emission
+    of schemas/*.prague; regenerate it with praguec, never by hand.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Prague.Kafka" Version="0.13.0" />
+  </ItemGroup>
+</Project>

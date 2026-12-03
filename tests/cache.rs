@@ -1,3 +1,5 @@
+#![cfg(feature = "cache")]
+
 use std::sync::Arc;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

@@ -1,13 +1,16 @@
 //! A MessagePack reader over a byte slice: just what decoding Prague's wire
 //! needs, borrowing strings and binaries from the input.
 
-use super::{Error, Interner};
+use super::Error;
+#[cfg(feature = "cache")]
+use super::Interner;
 
 /// Reads MessagePack values one after another from a slice.
 #[derive(Debug)]
 pub struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
+    #[cfg(feature = "cache")]
     interner: Option<&'a mut Interner>,
 }
 
@@ -32,10 +35,12 @@ impl<'a> Reader<'a> {
         Self {
             buf,
             pos: 0,
+            #[cfg(feature = "cache")]
             interner: None,
         }
     }
 
+    #[cfg(feature = "cache")]
     /// A reader whose shared-string decoders ([`crate::wire::IStr`],
     /// [`crate::wire::IList`]) share equal values through `interner`.
     #[inline]
@@ -47,6 +52,7 @@ impl<'a> Reader<'a> {
         }
     }
 
+    #[cfg(feature = "cache")]
     /// The interner this reader shares strings through, if any.
     #[inline]
     pub fn interner(&mut self) -> Option<&mut Interner> {

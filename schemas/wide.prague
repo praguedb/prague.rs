@@ -1,0 +1,135 @@
+revision 1;
+
+// Every scalar in every position Prague's resolver writes differently: a
+// member written straight from its class, a nullable, a list item, a nullable
+// list item, a Kafka key, a key tuple's part and a union payload. The values
+// come from tools/fixtures, which builds them in C# and writes them through
+// Prague's CacheSerde; tests/plain holds the plain Rust encoder to those bytes.
+namespace Wide;
+
+enum Color : uint8 {
+  RED = 0;
+  GREEN = 1;
+  BLUE = 200;
+}
+
+enum Big : int64 {
+  NONE = 0;
+  HUGE = 5000000000;
+}
+
+enum PayloadKind {
+  NONE = 0;
+  I8 = 1;
+  I16 = 2;
+  I32 = 3;
+  I64 = 4;
+  U8 = 5;
+  U16 = 6;
+  U32 = 7;
+  U64 = 8;
+  COLOR = 9;
+  TIME = 10;
+  DAY = 11;
+  TEXT = 12;
+  INNER = 13;
+}
+
+record Inner {
+  int32  a = 1;
+  int32? b = 2;
+  int64? c = 3;
+}
+
+union Payload of PayloadKind {
+  NONE;
+  I8    int8;
+  I16   int16;
+  I32   int32;
+  I64   int64;
+  U8    uint8;
+  U16   uint16;
+  U32   uint32;
+  U64   uint64;
+  COLOR Color;
+  TIME  timestamp;
+  DAY   date;
+  TEXT  string;
+  INNER Inner;
+}
+
+table Every
+  [cs: DataCacheTopic("wide.every")]
+{
+  key key = 1 (i64, i32, i16, i8, u64, u32, u16, u8, color, name, id);
+
+  int8   i8  = 2;
+  int16  i16 = 3;
+  int32  i32 = 4;
+  int64  i64 = 5;
+  uint8  u8  = 6;
+  uint16 u16 = 7;
+  uint32 u32 = 8;
+  uint64 u64 = 9;
+
+  int8?   n_i8  = 10;
+  int16?  n_i16 = 11;
+  int32?  n_i32 = 12;
+  int64?  n_i64 = 13;
+  uint8?  n_u8  = 14;
+  uint16? n_u16 = 15;
+  uint32? n_u32 = 16;
+  uint64? n_u64 = 17;
+
+  list<int32>  l_i32  = 18;
+  list<int64>  l_i64  = 19;
+  list<uint16> l_u16  = 20;
+  list<int32?> ln_i32 = 21;
+
+  Color       color   = 22;
+  Color?      n_color = 23;
+  list<Color> l_color = 24;
+  Big         big     = 25;
+  Big?        n_big   = 26;
+
+  timestamp       at   = 27;
+  timestamp?      n_at = 28;
+  list<timestamp> l_at = 29;
+  date            day   = 30;
+  date?           n_day = 31;
+
+  uuid  id     = 32;
+  uuid? n_id   = 33;
+  uuid  bin_id = 34 [bin];
+
+  decimal(4)  price   = 35;
+  decimal(4)? n_price = 36;
+  bool        flag    = 37;
+  bool?       n_flag  = 38;
+  double      ratio   = 39;
+  double?     n_ratio = 40;
+  string      name    = 41;
+  string?     n_name  = 42;
+  bytes       blob    = 43;
+
+  Inner         inner     = 44;
+  Inner?        n_inner   = 45;
+  list<Inner>   l_inner   = 46;
+  Payload       payload   = 47;
+  list<Payload> l_payload = 48;
+}
+
+// One table per key type: the Kafka key alone, as Prague writes it.
+table ByI8  [cs: DataCacheTopic("wide.i8")]  { key int8   id = 1; }
+table ByI16 [cs: DataCacheTopic("wide.i16")] { key int16  id = 1; }
+table ByI32 [cs: DataCacheTopic("wide.i32")] { key int32  id = 1; }
+table ByI64 [cs: DataCacheTopic("wide.i64")] { key int64  id = 1; }
+table ByU8  [cs: DataCacheTopic("wide.u8")]  { key uint8  id = 1; }
+table ByU16 [cs: DataCacheTopic("wide.u16")] { key uint16 id = 1; }
+table ByU32 [cs: DataCacheTopic("wide.u32")] { key uint32 id = 1; }
+table ByU64 [cs: DataCacheTopic("wide.u64")] { key uint64 id = 1; }
+table ByColor [cs: DataCacheTopic("wide.color")] { key Color id = 1; }
+table ByUuid  [cs: DataCacheTopic("wide.uuid")]  { key uuid id = 1; }
+table ByName  [cs: DataCacheTopic("wide.name")]  { key string id = 1; }
+table ByTime  [cs: DataCacheTopic("wide.time")]  { key timestamp id = 1; }
+table ByDay   [cs: DataCacheTopic("wide.day")]   { key date id = 1; }

@@ -1,11 +1,14 @@
 //! The generated contracts against fixtures Prague (.NET) wrote.
 
+#![cfg(feature = "cache")]
+
 mod contracts;
 
 mod catalog;
 mod shop;
 mod showfeed;
 mod tenant;
+mod wide;
 
 use praguedb::wire::{self, Decode};
 

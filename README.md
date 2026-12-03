@@ -1,9 +1,13 @@
 # prague.rs
 
-A read-only Rust consumer for [Prague](https://github.com/nanov/prague.net) caches, and the Rust
-sibling of [prague.go](https://github.com/praguedb/prague.go). It loads the compacted Kafka topics a
-Prague (.NET) producer writes into typed in-memory caches, keeps them live, and lets you query them
-through secondary indexes. It has no producer.
+Prague's MessagePack wire for Rust, and a consumer for [Prague](https://github.com/nanov/prague.net)
+caches: the Rust sibling of [prague.go](https://github.com/praguedb/prague.go). It loads the
+compacted Kafka topics a Prague (.NET) producer writes into typed in-memory caches, keeps them live,
+and lets you query them through secondary indexes.
+
+Without its default features the crate is the wire alone: the types praguec generates, encoding and
+decoding Prague's bytes, for any transport and with no cache or Kafka code. See
+[Plain types](#plain-types).
 
 Contracts are not hand-written. The same `.prague` schema that praguec compiles to C# for the
 producer compiles to Rust for the consumer:
@@ -21,11 +25,12 @@ The default features keep the client's own defaults (every codec, TLS on rustls)
 builds the client lean turns them off and names what its cluster needs:
 
 ```toml
-praguedb = { version = "0.1", default-features = false, features = ["kafka", "gzip", "snappy", "lz4"] }
+praguedb = { version = "0.3", default-features = false, features = ["kafka", "gzip", "snappy", "lz4"] }
 ```
 
 `kafka` alone has no compression codec and no TLS; `gzip`, `snappy`, `lz4`, `zstd` and `tls` add
-one each, and `kafka-client-defaults` all of them.
+one each, and `kafka-client-defaults` all of them. `kafka` turns on `cache`, the in-memory cache
+with its indexes, queries and joins, which a consumer without Kafka can also take on its own.
 
 ## Generate the contracts
 
@@ -75,6 +80,46 @@ What a schema becomes:
   is `wire::Date` (the `DateOnly` day number).
 - `[rust: …]` annotations become attributes: `[rust: derive(serde::Serialize)]` on a table is
   `#[derive(serde::Serialize)]` on its struct.
+
+## Plain types
+
+`praguec generate --lang rust --emit plain` generates the same types without the cache machinery:
+no `Keyed`, no interned strings, no header enrichment, and an `Encode` beside every `Decode`. They
+need only the wire:
+
+```toml
+praguedb = { version = "0.3", default-features = false }
+```
+
+That build depends on `rust_decimal` and nothing else. Read and write the values with
+`praguedb::wire::decode` and `praguedb::wire::encode`, and a Kafka key with `wire::encode_key`,
+over Kafka or anything else:
+
+```rust
+let key = wire::encode_key(&offer_key);   // OfferKey, or an i64, a Uuid, ...
+let value = wire::encode(&offer);
+let back: Offer = wire::decode(&value)?;
+```
+
+The bytes are the ones Prague (.NET) writes for the same values, so a Rust producer and a .NET one
+can share a topic: Kafka compacts by key bytes, and a key written any other way would be a second
+key. Prague's bytes are MessagePack with these conventions:
+
+- A declaration is an array, and a member with tag N sits at index N-1. Decoding skips every slot
+  it does not know, so a gap or a slot a newer producer adds is skipped rather than rejected.
+- Nil decodes as the default for every type but `Option`, where it is `None`. Encoding writes what
+  the value holds: `None` is nil, and every other value is written even when it is the default.
+- An integer is written in its smallest form, except where Prague's resolver reaches it: a key, a
+  composite key's parts, a nullable's value and a union payload are written at full width (`42L`
+  is `d3 00…2a`). `Encode::encode_wide` is that form.
+- A composite key is the C# tuple of its parts, in the key and in the value's key slot. Past seven
+  parts the tuple nests: the eighth element is an array of the rest.
+- `uuid` is its 36-character string, `timestamp` the full-width int64 of `DateTime.ToBinary()`
+  (written with the UTC kind), `date` its day number since 0001-01-01, `decimal` an
+  invariant-culture string, `bytes` MessagePack bin, and a union the array `[arm, payload]`.
+
+`decode(encode(x)) == x` always holds. Bytes written by another producer re-encode to Prague's form:
+a timestamp with the local kind comes back as its UTC instant, and a compact key as a full-width one.
 
 ## Use
 
@@ -241,6 +286,10 @@ emission of every schema, unedited.
   their scale, composite keys, a view read from table bytes, the writer's extra and reserved slots
   skipped at every level, every `SettingKind` of the tenant schema's union and an unknown kind kept
   raw, and the catalog and show-feed schemas with timestamps, dates and nested records.
+- `tests/plain`: the plain emission against `testdata/net`, which `tools/fixtures` writes by reading
+  every fixture into praguec's C# types and writing it back through Prague's `CacheSerde`, plus
+  `schemas/wide.prague`'s values built there, every scalar in every position. Each key and value
+  encodes back to Prague's bytes exactly. Rerun it with `dotnet run --project tools/fixtures`.
 - `tests/wire.rs`: the MessagePack reader against every marker family, written from the spec, and
   hostile input (lengths past the end, huge counts, deep nesting) erroring instead of panicking.
 - `tests/kafka.rs`: the consume path against Confluent's `MockConsumer`: load then live, `Same`
@@ -250,5 +299,5 @@ emission of every schema, unedited.
 
 ```bash
 cargo test                        # with Kafka
-cargo test --no-default-features  # the cache and decoders alone
+cargo test --no-default-features  # the wire alone
 ```
