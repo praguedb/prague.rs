@@ -261,4 +261,11 @@ fn uint_header_values() {
     assert_eq!(u16::from_header(&[0xcd, 0x01, 0x2c]).unwrap(), 300);
     assert_eq!(u16::from_header(&[0x2c]).unwrap(), 44);
     assert!(u16::from_header(&[0x2c, 0x01]).is_err(), "raw LE is not a u16 header");
+    // So are the other narrow widths, which narrow enums are backed by.
+    assert_eq!(i16::from_header(&[0xd1, 0xfe, 0xd4]).unwrap(), -300);
+    assert_eq!(i16::from_header(&[0xff]).unwrap(), -1);
+    assert!(i16::from_header(&[0xd4, 0xfe]).is_err(), "raw LE is not an i16 header");
+    assert_eq!(i8::from_header(&[0xd0, 0x80]).unwrap(), -128);
+    assert_eq!(u8::from_header(&[0xcc, 0xc8]).unwrap(), 200);
+    assert!(u8::from_header(&[0xcd, 0x01, 0x2c]).is_err(), "300 does not fit a u8");
 }
