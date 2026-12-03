@@ -1,7 +1,10 @@
 use std::fmt;
 use std::str::FromStr;
 
-use super::{Decode, Error, Kind, Reader};
+use super::{Decode, Encode, Error, Kind, Reader, Writer};
+
+/// Lowercase hex digits, uuid's alphabet.
+const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// A protop `uuid`, a .NET Guid, in RFC 4122 byte order. MessagePack-CSharp
 /// writes a Guid member as its 36-character string; a Guid header is
@@ -102,6 +105,21 @@ impl Decode for Uuid {
     }
 }
 
+impl Encode for Uuid {
+    fn encode(&self, w: &mut Writer) {
+        // The 36-character string, formatted straight into the buffer: no
+        // intermediate String.
+        w.write_str_len(36);
+        for (i, b) in self.0.iter().enumerate() {
+            if matches!(i, 4 | 6 | 8 | 10) {
+                w.put(b'-');
+            }
+            w.put(HEX[usize::from(b >> 4)]);
+            w.put(HEX[usize::from(b & 0x0f)]);
+        }
+    }
+}
+
 /// A protop `bytes`: MessagePack bin.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct Bytes(pub Vec<u8>);
@@ -131,6 +149,12 @@ impl Decode for Bytes {
     }
 }
 
+impl Encode for Bytes {
+    fn encode(&self, w: &mut Writer) {
+        w.write_bin(&self.0);
+    }
+}
+
 /// A protop `raw`: one MessagePack value kept as written, for a union arm the
 /// schema gives no type. [`crate::wire::decode`] reads it further.
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
@@ -149,5 +173,12 @@ impl fmt::Debug for Raw {
 impl Decode for Raw {
     fn decode(r: &mut Reader<'_>) -> Result<Self, Error> {
         r.read_raw().map(|b| Raw(b.to_vec()))
+    }
+}
+
+impl Encode for Raw {
+    fn encode(&self, w: &mut Writer) {
+        // One already-encoded MessagePack value, byte for byte.
+        w.write_raw(&self.0);
     }
 }

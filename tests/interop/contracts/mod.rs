@@ -10,3 +10,5 @@ pub mod shop_writer;
 pub mod showfeed;
 #[rustfmt::skip]
 pub mod tenant;
+#[rustfmt::skip]
+pub mod wide;

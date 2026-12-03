@@ -1,7 +1,7 @@
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{Decode, Error, Kind, Reader};
+use super::{Decode, Encode, Error, Kind, Reader, Writer};
 
 const TICKS_PER_SECOND: i64 = 10_000_000;
 /// 1970-01-01T00:00:00Z in .NET ticks.
@@ -9,6 +9,8 @@ const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
 const TICKS_MASK: i64 = 0x3FFF_FFFF_FFFF_FFFF;
 /// The top bit: DateTimeKind.Local.
 const LOCAL_MASK: i64 = i64::MIN;
+/// ToBinary()'s kind bits for DateTimeKind.Utc.
+const UTC_KIND: i64 = 0x4000_0000_0000_0000;
 /// Where .NET wraps a Local value whose UTC ticks went negative.
 const TICKS_CEILING: i64 = 0x4000_0000_0000_0000;
 /// DateTime.MaxValue.
@@ -163,6 +165,17 @@ impl Decode for Timestamp {
     }
 }
 
+impl Encode for Timestamp {
+    fn encode(&self, w: &mut Writer) {
+        // Prague writes `DateTime.ToBinary()` at its full width, kind bits
+        // included. The instant is UTC, so it carries the UTC kind, as
+        // `DateTime.UtcNow` does; tick 0 is `default(DateTime)`, which has no
+        // kind. decode(encode(x)) == x either way.
+        let v = if self.0 == 0 { 0 } else { self.0 | UTC_KIND };
+        w.write_i64_fixed(v);
+    }
+}
+
 /// A protop `date`, a .NET DateOnly: its day number, days since 0001-01-01,
 /// which is what MessagePack-CSharp writes. An integer, so it sorts, hashes and
 /// keys a range index as the date it is.
@@ -170,6 +183,9 @@ impl Decode for Timestamp {
 pub struct Date(pub i32);
 
 /// Days from 0001-01-01 to 1970-01-01.
+/// 9999-12-31, the last day DateTime and DateOnly hold.
+const MAX_DAY: i32 = 3_652_058;
+
 const UNIX_EPOCH_DAYS: i64 = UNIX_EPOCH_TICKS / TICKS_PER_SECOND / SECONDS_PER_DAY;
 
 impl Date {
@@ -207,9 +223,25 @@ impl Decode for Date {
         if r.try_nil()? {
             return Ok(Date::default());
         }
-        r.read_i32()
+        let d = r
+            .read_i32()
             .map(Date)
-            .map_err(|e| Error::new(format!("date: {e}")))
+            .map_err(|e| Error::new(format!("date: {e}")))?;
+        // 0001-01-01..9999-12-31 is all DateTime and DateOnly hold; a day
+        // outside it is not a date, and [`Date::to_timestamp`] would overflow.
+        if (0..=MAX_DAY).contains(&d.0) {
+            Ok(d)
+        } else {
+            Err(Error::new(format!(
+                "date {d} is outside 0001-01-01..9999-12-31"
+            )))
+        }
+    }
+}
+
+impl Encode for Date {
+    fn encode(&self, w: &mut Writer) {
+        w.write_i32(self.0);
     }
 }
 
@@ -280,6 +312,7 @@ mod tests {
         assert_eq!(d.0, 728_064);
         assert_eq!(d.to_string(), "1994-05-17");
         assert_eq!(Date::new(1, 1, 1).0, 0);
+        assert_eq!(Date::new(9999, 12, 31).0, MAX_DAY);
         assert_eq!(d.to_timestamp().to_civil(), (1994, 5, 17, 0, 0, 0, 0));
     }
 }
