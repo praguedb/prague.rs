@@ -59,6 +59,10 @@ impl Keyed for OperatorInfo {
     }
 }
 
+impl praguedb::Topic for OperatorInfo {
+    const TOPIC: &'static str = "platform.operator.cache.v1";
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct BrandInfo {
     pub id: wire::Uuid,
@@ -106,6 +110,10 @@ impl Keyed for BrandInfo {
     fn cache_key(&self) -> wire::Uuid {
         self.id.clone()
     }
+}
+
+impl praguedb::Topic for BrandInfo {
+    const TOPIC: &'static str = "platform.brand.cache.v1";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
@@ -157,6 +165,10 @@ impl Keyed for SiteInfo {
     fn cache_key(&self) -> wire::Uuid {
         self.id.clone()
     }
+}
+
+impl praguedb::Topic for SiteInfo {
+    const TOPIC: &'static str = "platform.site.cache.v1";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
@@ -290,6 +302,10 @@ impl Keyed for PlatformSetting {
     fn cache_key(&self) -> PlatformSettingKey {
         self.key.clone()
     }
+}
+
+impl praguedb::Topic for PlatformSetting {
+    const TOPIC: &'static str = "platform.settings.cache.v1";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
@@ -431,6 +447,10 @@ impl Keyed for Setting {
     }
 }
 
+impl praguedb::Topic for Setting {
+    const TOPIC: &'static str = "platform.setting-values.cache.v1";
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct CurrencyInfo {
     pub number: i32,
@@ -474,6 +494,10 @@ impl Keyed for CurrencyInfo {
     fn cache_key(&self) -> i32 {
         self.number.clone()
     }
+}
+
+impl praguedb::Topic for CurrencyInfo {
+    const TOPIC: &'static str = "finance.currency.cache.v1";
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
@@ -527,6 +551,10 @@ impl Keyed for ExchangeRate {
     }
 }
 
+impl praguedb::Topic for ExchangeRate {
+    const TOPIC: &'static str = "finance.exchange-rate.cache.v1";
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Eq, Hash)]
 pub struct RateProviderStatus {
     pub provider: wire::IStr,
@@ -562,6 +590,10 @@ impl Keyed for RateProviderStatus {
     fn cache_key(&self) -> wire::IStr {
         self.provider.clone()
     }
+}
+
+impl praguedb::Topic for RateProviderStatus {
+    const TOPIC: &'static str = "finance.rate-provider.cache.v1";
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
