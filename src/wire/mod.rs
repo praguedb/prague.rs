@@ -338,6 +338,10 @@ macro_rules! header_by_msgpack {
     )*};
 }
 header_by_msgpack!(bool, f64, Decimal, Timestamp, Date);
+// The narrow integers are MessagePack only, as u16 is: a raw form of 1 or 2
+// bytes is as long as a MessagePack integer can be, so it would be ambiguous.
+// They are also the backings of narrow enums, whose header reads delegate here.
+header_by_msgpack!(i8, i16, u8);
 
 /// Decodes one MessagePack value that must be the whole of `b`.
 pub fn exact<T: Decode>(b: &[u8]) -> Result<T, Error> {

@@ -1,5 +1,18 @@
 use std::collections::HashMap;
 
+/// A type whose rows arrive on one Kafka topic, named by a template that
+/// [`resolve_topic`] expands. praguec implements it for every table that
+/// declares `[topic("...")]` and for each view of one, which reads its table's
+/// topic. A hand-written contract can implement it too.
+///
+/// With it a cache needs no topic spelled out where it is registered:
+/// `consumer.cache_of::<Product>(Options::new())`.
+pub trait Topic {
+    /// The topic template: a name, or one with `[v:name]` and `[e:NAME]`
+    /// placeholders.
+    const TOPIC: &'static str;
+}
+
 /// Expands a Prague topic template the way Prague (.NET) does: `[v:name]` from
 /// `vars`, `[e:NAME]` from the environment. A placeholder with no value is an
 /// error, since a half-resolved name silently consumes the wrong topic.

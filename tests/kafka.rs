@@ -493,3 +493,112 @@ async fn the_feed_shares_equal_strings() {
         errors.lock().unwrap()
     );
 }
+
+impl praguedb::Topic for Item {
+    const TOPIC: &'static str = "Cache.[v:brandId].Item";
+}
+
+/// A second row type over the same topic, as a view of `Item` would be.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct SlimItem {
+    id: i64,
+}
+
+impl Keyed for SlimItem {
+    type Key = i64;
+    fn cache_key(&self) -> i64 {
+        self.id
+    }
+}
+
+impl Decode for SlimItem {
+    fn decode(r: &mut Reader<'_>) -> Result<Self, wire::Error> {
+        let mut x = Self::default();
+        let n = r.read_array_len()?;
+        for i in 0..n {
+            match i {
+                0 => x.id = Decode::decode(r)?,
+                _ => r.skip()?,
+            }
+        }
+        Ok(x)
+    }
+}
+
+// Two clients that list one member share its cache: the second registration
+// gets the first one's cache, and its filters and handlers stack on it.
+#[tokio::test]
+async fn a_cache_two_registrations_share_is_one_cache() {
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let mut c = consumer(&errors);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (s1, s2) = (seen.clone(), seen.clone());
+    let first = c
+        .cache_of::<Item>(
+            Options::new()
+                .value_filter(|i: &Item| i.name != "drop-a", false)
+                .after(move |_, k, _, _| s1.lock().unwrap().push(("first", *k))),
+        )
+        .unwrap();
+    let second = c
+        .cache::<Item>(
+            "Cache.[v:brandId].Item",
+            Options::new()
+                .value_filter(|i: &Item| i.name != "drop-b", false)
+                .after(move |_, k, _, _| s2.lock().unwrap().push(("second", *k))),
+        )
+        .unwrap();
+    assert!(Arc::ptr_eq(&first, &second), "one topic, one cache");
+    assert_eq!(
+        first.name(),
+        TOPIC,
+        "a cache is named after its resolved topic"
+    );
+    assert_eq!(c.loaded().pending(), [TOPIC], "and one binding");
+
+    let m = mock(
+        1,
+        vec![
+            vec![put(1, "a")],
+            vec![put(2, "drop-a"), put(3, "drop-b"), put(4, "d")],
+        ],
+    );
+    let s = seen.clone();
+    run_until(c, m, move || s.lock().unwrap().len() >= 2).await;
+
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [("first", 4), ("second", 4)],
+        "both handlers run, in registration order"
+    );
+    assert!(first.get(&1).is_some() && first.get(&4).is_some());
+    assert!(
+        first.get(&2).is_none() && first.get(&3).is_none(),
+        "every registration's filters must pass"
+    );
+}
+
+#[test]
+fn a_topic_feeds_one_type() {
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let mut c = consumer(&errors);
+    c.cache_of::<Item>(Options::new()).unwrap();
+    let err = c.cache::<SlimItem>(TOPIC, Options::new()).unwrap_err();
+    assert!(err.to_string().contains("another type"), "{err}");
+}
+
+#[test]
+fn registering_a_cache_again_adds_to_it() {
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let mut c = consumer(&errors);
+    let cache: Arc<Cache<i64, Item>> = Cache::new("items");
+    c.register(TOPIC, cache.clone(), Options::new()).unwrap();
+    c.register(TOPIC, cache.clone(), Options::new()).unwrap();
+    assert!(Arc::ptr_eq(
+        &c.cache::<Item>(TOPIC, Options::new()).unwrap(),
+        &cache
+    ));
+    let other: Arc<Cache<i64, Item>> = Cache::new("other");
+    let err = c.register(TOPIC, other, Options::new()).unwrap_err();
+    assert!(err.to_string().contains("registered twice"), "{err}");
+}

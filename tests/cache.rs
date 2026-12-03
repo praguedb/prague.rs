@@ -588,3 +588,28 @@ fn a_panicking_extractor_leaves_the_indexes_whole() {
     assert_eq!(code.get(&"x9").map(|i| i.id), Some(9));
     assert_eq!(date.max(), Some(99));
 }
+
+// A named index is built once: a second request gets the first index, whose
+// extractor it keeps.
+#[test]
+fn a_named_index_is_built_once() {
+    let c: Arc<Cache<i64, (i64, i64)>> = Cache::with_key("pairs", |v: &(i64, i64)| v.0);
+    c.upsert((1, 10), 0);
+    let a = c.many_index("by_second", |v: &(i64, i64)| v.1);
+    let b = c.many_index("by_second", |_: &(i64, i64)| -> i64 {
+        unreachable!("not run again")
+    });
+    c.upsert((2, 10), 0);
+    assert_eq!(a.count(&10), 2);
+    assert_eq!(b.count(&10), 2, "one index behind both handles");
+    let opt = c.many_index_opt("by_odd", |v: &(i64, i64)| (v.0 % 2 == 1).then_some(v.1));
+    assert_eq!(opt.count(&10), 1);
+}
+
+#[test]
+#[should_panic(expected = "not a Many index of this value type")]
+fn a_named_index_keeps_its_type() {
+    let c: Arc<Cache<i64, (i64, i64)>> = Cache::with_key("pairs", |v: &(i64, i64)| v.0);
+    let _ = c.many_index("by_second", |v: &(i64, i64)| v.1);
+    let _ = c.many_index("by_second", |v: &(i64, i64)| v.1.to_string());
+}
